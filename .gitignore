@@ -1,0 +1,47 @@
+# Build artifacts
+build/
+build_*/
+cmake-build-*/
+_deps/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+CTestTestfile.cmake
+compile_commands.json
+Testing/
+
+# Coverage & profiling
+*.gcov
+*.gcda
+*.gcno
+*.profraw
+*.profdata
+coverage*
+lcov.info
+
+# Documentation outputs
+docs/html/
+docs/xml/
+docs/latex/
+
+# Compiled binaries & objects
+*.o
+*.obj
+*.a
+*.lib
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.pdb
+*.ilk
+*.exp
+
+# OS & IDE scratch files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*~

@@ -1,0 +1,64 @@
+name: CI
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  pull_request:
+    branches: [ "main", "master" ]
+
+jobs:
+  c-cmake-ci:
+    uses: SamuelMarks/c-ci/.github/workflows/c-cmake-ci.yml@master
+    with:
+      build_type: 'Release'
+      cmake_configure_flags: '-DBUILD_TESTING=ON'
+      disable_env_inheritance: true
+      run_valgrind: true
+      msdos_testing: false
+
+  ast-and-coverage-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout c-ci hooks
+        uses: actions/checkout@v4
+        with:
+          repository: SamuelMarks/c-ci
+          ref: master
+          path: .c-ci
+
+      - name: Install analysis dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang libclang-dev clang-format doxygen gcovr python3-pip
+          python3 -m pip install libclang
+
+      - name: Configure with compile_commands.json and coverage
+        run: |
+          cmake -S . -B build_ci -DBUILD_TESTING=ON -DCFC_ENABLE_COVERAGE=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+          cmake --build build_ci --parallel
+
+      - name: Run unit tests
+        run: ctest --test-dir build_ci --output-on-failure
+
+      - name: Check clang-format
+        run: |
+          find include src tests -name '*.h' -o -name '*.c' | xargs clang-format --dry-run --Werror --style=LLVM
+
+      - name: Check enum returns (libclang)
+        run: |
+          python3 .c-ci/precommit_hooks/check_enum_returns_clang.py -p build_ci src include
+
+      - name: Check no-discard void casts (libclang)
+        run: |
+          python3 .c-ci/precommit_hooks/check_no_discard_void_clang.py src tests --compile-args -Iinclude
+
+      - name: Check strict error percolation (libclang)
+        run: |
+          python3 .c-ci/precommit_hooks/check_error_percolation_clang.py src --compile-args -Iinclude
+
+      - name: Verify 100% test and documentation coverage
+        run: |
+          python3 scripts/update_shields.py --build-dir build_ci --check-100
