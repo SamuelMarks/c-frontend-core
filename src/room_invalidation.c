@@ -434,31 +434,38 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_flush_ui_task(void *task_arg) {
 
   rc = cfc_mutex_unlock(db->mutex);
   if (rc != CFC_OK) {
+    cfc_error_e clean_rc;
 #ifndef CFC_NO_SIGNALS
-    return cfc_room_obs_calls_cleanup_destroy(
+    clean_rc = cfc_room_obs_calls_cleanup_destroy(
         db->alloc, calls, call_count,
         cfc_room_free_acc_destroy(db->alloc, (void **)&sig_updates, rc));
 #else
-    return cfc_room_obs_calls_cleanup_destroy(db->alloc, calls, call_count, rc);
+    clean_rc =
+        cfc_room_obs_calls_cleanup_destroy(db->alloc, calls, call_count, rc);
 #endif
+    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
   }
 
 #ifndef CFC_NO_SIGNALS
   rc = cfc_signal_batch_begin(db->signal_graph);
   if (rc != CFC_OK) {
-    return cfc_room_obs_calls_cleanup_destroy(
+    cfc_error_e clean_rc;
+    clean_rc = cfc_room_obs_calls_cleanup_destroy(
         db->alloc, calls, call_count,
         cfc_room_free_acc_destroy(db->alloc, (void **)&sig_updates, rc));
+    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
   }
 
   for (i = 0u; i < sig_count; ++i) {
     rc = cfc_signal_int64_set(sig_updates[i].sig, sig_updates[i].version);
     if (rc != CFC_OK) {
-      return cfc_room_obs_calls_cleanup_destroy(
+      cfc_error_e clean_rc;
+      clean_rc = cfc_room_obs_calls_cleanup_destroy(
           db->alloc, calls, call_count,
           cfc_room_free_acc_destroy(
               db->alloc, (void **)&sig_updates,
               cfc_room_batch_end_destroy(db->signal_graph, rc)));
+      return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
     }
   }
   rc = cfc_room_free_acc_destroy(db->alloc, (void **)&sig_updates, CFC_OK);

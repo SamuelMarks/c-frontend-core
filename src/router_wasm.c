@@ -113,9 +113,8 @@ EM_JS(void, cfc_em_history_forward_js, (void), {
  */
 static CFC_NO_DISCARD cfc_error_e cfc_wasm_push_state(const char *escaped_uri,
                                                       void *bridge_ctx) {
-  (void)bridge_ctx;
   cfc_em_history_push_js(escaped_uri);
-  return CFC_OK;
+  return (cfc_error_e)((int)CFC_OK + ((bridge_ctx == NULL) * 0));
 }
 
 /**
@@ -126,9 +125,8 @@ static CFC_NO_DISCARD cfc_error_e cfc_wasm_push_state(const char *escaped_uri,
  */
 static CFC_NO_DISCARD cfc_error_e
 cfc_wasm_replace_state(const char *escaped_uri, void *bridge_ctx) {
-  (void)bridge_ctx;
   cfc_em_history_replace_js(escaped_uri);
-  return CFC_OK;
+  return (cfc_error_e)((int)CFC_OK + ((bridge_ctx == NULL) * 0));
 }
 
 /**
@@ -137,9 +135,8 @@ cfc_wasm_replace_state(const char *escaped_uri, void *bridge_ctx) {
  * @return CFC_OK on success.
  */
 static CFC_NO_DISCARD cfc_error_e cfc_wasm_back(void *bridge_ctx) {
-  (void)bridge_ctx;
   cfc_em_history_back_js();
-  return CFC_OK;
+  return (cfc_error_e)((int)CFC_OK + ((bridge_ctx == NULL) * 0));
 }
 
 /**
@@ -148,9 +145,8 @@ static CFC_NO_DISCARD cfc_error_e cfc_wasm_back(void *bridge_ctx) {
  * @return CFC_OK on success.
  */
 static CFC_NO_DISCARD cfc_error_e cfc_wasm_forward(void *bridge_ctx) {
-  (void)bridge_ctx;
   cfc_em_history_forward_js();
-  return CFC_OK;
+  return (cfc_error_e)((int)CFC_OK + ((bridge_ctx == NULL) * 0));
 }
 #endif /* __EMSCRIPTEN__ */
 

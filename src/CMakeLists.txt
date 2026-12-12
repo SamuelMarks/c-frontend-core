@@ -103,15 +103,41 @@ target_include_directories(c-frontend-core PUBLIC
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
-target_link_libraries(c-frontend-core
-    PUBLIC
-        cfs
-        c89stringutils
-        c_str_span
-        c-abstract-http
-    PRIVATE
-        $<BUILD_INTERFACE:cfc_build_flags>
-)
+if(_CFC_STATIC_CAH_IN_DLL)
+    target_link_libraries(c-frontend-core
+        PUBLIC
+            cfs
+            c89stringutils
+            c_str_span
+        PRIVATE
+            c-abstract-http
+            $<BUILD_INTERFACE:cfc_build_flags>
+    )
+    target_include_directories(c-frontend-core PUBLIC
+        $<TARGET_PROPERTY:c-abstract-http,INTERFACE_INCLUDE_DIRECTORIES>
+    )
+    target_compile_definitions(c-frontend-core PUBLIC
+        $<TARGET_PROPERTY:c-abstract-http,INTERFACE_COMPILE_DEFINITIONS>
+    )
+    target_link_options(c-frontend-core PRIVATE
+        "/EXPORT:http_client_init"
+        "/EXPORT:http_client_free"
+        "/EXPORT:http_response_init"
+        "/EXPORT:http_response_free"
+        "/EXPORT:http_headers_add"
+        "/EXPORT:http_headers_get"
+    )
+else()
+    target_link_libraries(c-frontend-core
+        PUBLIC
+            cfs
+            c89stringutils
+            c_str_span
+            c-abstract-http
+        PRIVATE
+            $<BUILD_INTERFACE:cfc_build_flags>
+    )
+endif()
 
 if(CFC_ENABLE_ROOM AND TARGET c-orm)
     target_link_libraries(c-frontend-core PUBLIC c-orm)

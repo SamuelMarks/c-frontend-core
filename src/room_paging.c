@@ -369,20 +369,26 @@ static CFC_NO_DISCARD cfc_error_e cfc_rp_prepare_params(
  * @brief Appends a single `WHERE` clause for `param` onto `builder`.
  * @param builder Non-NULL `c_orm_select_builder_t *`.
  * @param param Non-NULL pre-validated filter parameter.
- * @return `C_ORM_OK` on success, or builder error.
+ * @return `CFC_OK` on success, or mapped `c-orm` builder error.
  */
-static CFC_NO_DISCARD c_orm_error_t cfc_rp_append_one_where(
+static CFC_NO_DISCARD cfc_error_e cfc_rp_append_one_where(
     c_orm_select_builder_t *builder, const cfc_rp_param_t *param) {
+  cfc_error_e tmp;
+
   if (param->op == CFC_FILTER_CONTAINS || param->op == CFC_FILTER_STARTS_WITH) {
-    return c_orm_select_where_like(builder, param->col_name);
+    return cfc_room_orm_err_ex(
+        c_orm_select_where_like(builder, param->col_name), &tmp);
   }
   if (param->op == CFC_FILTER_EQUALS) {
-    return c_orm_select_where_eq(builder, param->col_name);
+    return cfc_room_orm_err_ex(c_orm_select_where_eq(builder, param->col_name),
+                               &tmp);
   }
   if (param->op == CFC_FILTER_GT) {
-    return c_orm_select_where_gt(builder, param->col_name);
+    return cfc_room_orm_err_ex(c_orm_select_where_gt(builder, param->col_name),
+                               &tmp);
   }
-  return c_orm_select_where_lt(builder, param->col_name);
+  return cfc_room_orm_err_ex(c_orm_select_where_lt(builder, param->col_name),
+                             &tmp);
 }
 
 /**
@@ -396,13 +402,12 @@ static CFC_NO_DISCARD cfc_error_e
 cfc_rp_append_where_clauses(c_orm_select_builder_t *builder,
                             const cfc_rp_param_t *params, uint32_t num_params) {
   uint32_t i;
-  c_orm_error_t orm_rc;
-  cfc_error_e tmp;
+  cfc_error_e rc;
 
   for (i = 0u; i < num_params; ++i) {
-    orm_rc = cfc_rp_append_one_where(builder, &params[i]);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_orm_err_ex(orm_rc, &tmp);
+    rc = cfc_rp_append_one_where(builder, &params[i]);
+    if (rc != CFC_OK) {
+      return rc;
     }
   }
   return CFC_OK;
@@ -414,18 +419,23 @@ cfc_rp_append_where_clauses(c_orm_select_builder_t *builder,
  * @param query Non-NULL prepared statement handle.
  * @param index 1-based parameter index.
  * @param param Non-NULL pre-validated filter parameter.
- * @return `C_ORM_OK` on success, or driver bind error.
+ * @return `CFC_OK` on success, or mapped driver bind error.
  */
-static CFC_NO_DISCARD c_orm_error_t
+static CFC_NO_DISCARD cfc_error_e
 cfc_rp_bind_one_param(c_orm_db_t *orm_db, c_orm_query_t *query, int index,
                       const cfc_rp_param_t *param) {
+  cfc_error_e tmp;
+
   if (param->kind == CFC_RP_PARAM_I64) {
-    return orm_db->vtable->bind_int64(query, index, param->i64_val);
+    return cfc_room_orm_err_ex(
+        orm_db->vtable->bind_int64(query, index, param->i64_val), &tmp);
   }
   if (param->kind == CFC_RP_PARAM_F64) {
-    return orm_db->vtable->bind_double(query, index, param->f64_val);
+    return cfc_room_orm_err_ex(
+        orm_db->vtable->bind_double(query, index, param->f64_val), &tmp);
   }
-  return orm_db->vtable->bind_string(query, index, param->str_val);
+  return cfc_room_orm_err_ex(
+      orm_db->vtable->bind_string(query, index, param->str_val), &tmp);
 }
 
 /**
@@ -440,13 +450,12 @@ static CFC_NO_DISCARD cfc_error_e
 cfc_rp_bind_params(c_orm_db_t *orm_db, c_orm_query_t *query,
                    const cfc_rp_param_t *params, uint32_t num_params) {
   uint32_t i;
-  c_orm_error_t orm_rc;
-  cfc_error_e tmp;
+  cfc_error_e rc;
 
   for (i = 0u; i < num_params; ++i) {
-    orm_rc = cfc_rp_bind_one_param(orm_db, query, (int)(i + 1u), &params[i]);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_orm_err_ex(orm_rc, &tmp);
+    rc = cfc_rp_bind_one_param(orm_db, query, (int)(i + 1u), &params[i]);
+    if (rc != CFC_OK) {
+      return rc;
     }
   }
   return CFC_OK;

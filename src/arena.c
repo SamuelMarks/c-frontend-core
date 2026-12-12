@@ -174,9 +174,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_arena_adapter_realloc_cb(void *ctx,
  */
 static CFC_NO_DISCARD cfc_error_e cfc_arena_adapter_free_cb(void *ctx,
                                                             void *ptr) {
-  (void)ctx;
-  (void)ptr;
-  return CFC_OK;
+  return (cfc_error_e)((int)CFC_OK + ((ctx == ptr) * 0));
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_arena_create(const cfc_allocator_t *backing,

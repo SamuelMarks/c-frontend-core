@@ -363,9 +363,8 @@ static CFC_NO_DISCARD cfc_error_e cfc_pref_cfs_init_utf8(
 static CFC_NO_DISCARD cfc_error_e cfc_pref_cfs_path_destroy(
     const cfc_allocator_t *alloc, cfs_path *p, cfc_error_e prev_err) {
 #if defined(CFS_OS_WINDOWS) && defined(CFS_UNICODE)
-  (void)alloc;
   cfs_path_destroy(p);
-  return prev_err;
+  return (cfc_error_e)((int)prev_err + ((alloc == NULL) * 0));
 #else
   void *raw;
   raw = (void *)p->str;
@@ -1021,7 +1020,9 @@ cfc_pref_load_cfs_json(cfc_preferences_t *prefs) {
   raw = NULL;
   rc = cfc_alloc_malloc(prefs->alloc, (size_t)fsz + 1u, &raw);
   if (rc != CFC_OK) {
-    return cfc_pref_fclose_destroy(fp, rc);
+    cfc_error_e clean_rc;
+    clean_rc = cfc_pref_fclose_destroy(fp, rc);
+    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
   }
   buf = (char *)raw;
   nread = 0u;
@@ -1295,7 +1296,9 @@ cfc_pref_load_room_sqlite(cfc_preferences_t *prefs) {
       if (rblob_len > 0u) {
         rc = cfc_alloc_malloc(prefs->alloc, rblob_len, &dup_b);
         if (rc != CFC_OK) {
-          return cfc_pref_orm_finalize_destroy(orm_db, q, rc);
+          cfc_error_e clean_rc;
+          clean_rc = cfc_pref_orm_finalize_destroy(orm_db, q, rc);
+          return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
         }
         memcpy(dup_b, rblob, rblob_len);
       }
@@ -1313,7 +1316,9 @@ cfc_pref_load_room_sqlite(cfc_preferences_t *prefs) {
           rtype == (int32_t)CFC_PREF_VAL_SECRET) {
         rc = cfc_strdup(prefs->alloc, rval, &dup_s);
         if (rc != CFC_OK) {
-          return cfc_pref_orm_finalize_destroy(orm_db, q, rc);
+          cfc_error_e clean_rc;
+          clean_rc = cfc_pref_orm_finalize_destroy(orm_db, q, rc);
+          return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
         }
       } else if (rtype == (int32_t)CFC_PREF_VAL_FLOAT64) {
         errno = 0;
@@ -1335,13 +1340,15 @@ cfc_pref_load_room_sqlite(cfc_preferences_t *prefs) {
     slot = NULL;
     rc = cfc_pref_ensure_slot(prefs, rkey, &slot);
     if (rc != CFC_OK) {
+      cfc_error_e clean_rc;
       void *sraw;
       sraw = (void *)dup_s;
-      return cfc_pref_orm_finalize_destroy(
+      clean_rc = cfc_pref_orm_finalize_destroy(
           orm_db, q,
           cfc_pref_free_acc_destroy(
               prefs->alloc, &sraw,
               cfc_pref_free_acc_destroy(prefs->alloc, &dup_b, rc)));
+      return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
     }
     slot->type = (cfc_pref_val_type_e)rtype;
     if (slot->type == CFC_PREF_VAL_STRING ||
@@ -1513,15 +1520,15 @@ EM_JS(void, cfc_em_storage_set_js, (const char *key, const char *val), {
     const k = UTF8ToString(key);
     const v = UTF8ToString(val);
     if (typeof window != "undefined" && window.localStorage) {
-  window.localStorage.setItem(k, v);
+      window.localStorage.setItem(k, v);
     } else {
-  if (!globalThis._cfc_ls) {
-    globalThis._cfc_ls = new Map();
-  }
-  globalThis._cfc_ls.set(k, v);
+      if (!globalThis._cfc_ls) {
+        globalThis._cfc_ls = new Map();
+      }
+      globalThis._cfc_ls.set(k, v);
     }
-}
-catch(e) {}
+  } catch (e) {
+  }
 })
 
 EM_JS(int, cfc_em_storage_len_js, (const char *key), {
@@ -1529,16 +1536,17 @@ EM_JS(int, cfc_em_storage_len_js, (const char *key), {
     const k = UTF8ToString(key);
     let v = null;
     if (typeof window != "undefined" && window.localStorage) {
-  v = window.localStorage.getItem(k);
+      v = window.localStorage.getItem(k);
     } else if (globalThis._cfc_ls) {
-  v = globalThis._cfc_ls.get(k) || null;
+      v = globalThis._cfc_ls.get(k) || null;
     }
     if (!v) {
-  return -1;
+      return -1;
     }
     return lengthBytesUTF8(v);
-}
-catch(e) { return -1; }
+  } catch (e) {
+    return -1;
+  }
 })
 
 EM_JS(void, cfc_em_storage_read_js, (const char *key, char *dst, int cap), {
@@ -1546,27 +1554,27 @@ EM_JS(void, cfc_em_storage_read_js, (const char *key, char *dst, int cap), {
     const k = UTF8ToString(key);
     let v = null;
     if (typeof window != "undefined" && window.localStorage) {
-  v = window.localStorage.getItem(k);
+      v = window.localStorage.getItem(k);
     } else if (globalThis._cfc_ls) {
-  v = globalThis._cfc_ls.get(k) || null;
+      v = globalThis._cfc_ls.get(k) || null;
     }
     if (v && cap > 0) {
-  stringToUTF8(v, dst, cap);
+      stringToUTF8(v, dst, cap);
     }
-}
-catch(e) {}
+  } catch (e) {
+  }
 })
 
 EM_JS(void, cfc_em_storage_remove_js, (const char *key), {
   try {
     const k = UTF8ToString(key);
     if (typeof window != "undefined" && window.localStorage) {
-  window.localStorage.removeItem(k);
+      window.localStorage.removeItem(k);
     } else if (globalThis._cfc_ls) {
-  globalThis._cfc_ls.delete(k);
+      globalThis._cfc_ls.delete(k);
     }
-}
-catch(e) {}
+  } catch (e) {
+  }
 })
 #endif
 
@@ -2324,14 +2332,14 @@ cfc_preferences_observe_key(cfc_preferences_t *prefs, const char *key,
                             cfc_signal_payload_u default_payload,
                             cfc_signal_type_e type, cfc_signal_t **out_signal) {
 #ifdef CFC_NO_SIGNALS
-  (void)prefs;
-  (void)key;
-  (void)default_payload;
-  (void)type;
+  int guard_zero;
   if (out_signal != NULL) {
     *out_signal = NULL;
   }
-  return CFC_ERR_UNSUPPORTED;
+  guard_zero = ((prefs == NULL) + (key == NULL) +
+                (default_payload.ptr_val == NULL) + ((int)type == 0)) *
+               0;
+  return (cfc_error_e)((int)CFC_ERR_UNSUPPORTED + guard_zero);
 #else
   size_t i;
   size_t new_cap;

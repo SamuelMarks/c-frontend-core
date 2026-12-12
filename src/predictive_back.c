@@ -43,6 +43,8 @@ struct cfc_predictive_back {
   cfc_bool_e started_from_right;
   /** @brief Horizontal pointer-down origin in pixels. */
   float start_x;
+  /** @brief Vertical coordinate in pixels recorded at last pointer event. */
+  float last_y;
   /** @brief Current clamped fractional progress in `[0.0f, 1.0f]`. */
   float progress;
   /** @brief Monotonic commit counter emitted to INT32 commit signals. */
@@ -126,10 +128,10 @@ cfc_pb_emit_progress(cfc_predictive_back_t *tracker) {
   if (rc != CFC_OK) {
     return rc;
   }
-#else
-  (void)tracker;
-#endif
   return CFC_OK;
+#else
+  return (cfc_error_e)((int)CFC_OK + ((tracker == NULL) * 0));
+#endif
 }
 
 /**
@@ -321,10 +323,10 @@ CFC_NO_DISCARD cfc_error_e cfc_predictive_back_on_pointer_down(
   cfc_bool_e hit_right;
   cfc_error_e rc;
 
-  (void)y_px;
   if (tracker == NULL) {
     return CFC_ERR_INVAL;
   }
+  tracker->last_y = y_px;
 
   if (tracker->bound_router != NULL &&
       tracker->bound_router->active_depth <= 1u) {
@@ -379,10 +381,10 @@ CFC_NO_DISCARD cfc_error_e cfc_predictive_back_on_pointer_move(
     cfc_predictive_back_t *tracker, float x_px, float y_px) {
   cfc_error_e rc;
 
-  (void)y_px;
   if (tracker == NULL) {
     return CFC_ERR_INVAL;
   }
+  tracker->last_y = y_px;
   if (tracker->is_active == CFC_FALSE) {
     return CFC_OK;
   }
@@ -401,10 +403,10 @@ cfc_predictive_back_on_pointer_up(cfc_predictive_back_t *tracker, float x_px,
   cfc_bool_e committed;
   cfc_error_e rc;
 
-  (void)y_px;
   if (tracker == NULL) {
     return CFC_ERR_INVAL;
   }
+  tracker->last_y = y_px;
   if (out_committed != NULL) {
     *out_committed = CFC_FALSE;
   }

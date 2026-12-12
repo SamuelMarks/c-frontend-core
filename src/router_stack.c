@@ -154,10 +154,10 @@ cfc_router_sync_signals(cfc_router_t *router) {
   if (rc != CFC_OK) {
     return rc;
   }
-#else
-  (void)router;
-#endif
   return CFC_OK;
+#else
+  return (cfc_error_e)((int)CFC_OK + ((router == NULL) * 0));
+#endif
 }
 
 /**

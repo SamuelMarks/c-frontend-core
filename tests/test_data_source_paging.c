@@ -896,8 +896,8 @@ TEST test_room_paging_sorting_filtering_sqli_and_invalidation(void) {
   ASSERT_EQ(CFC_OK, cfc_room_db_begin_transaction(db));
   memset(&extra, 0, sizeof(extra));
   extra.id = 8;
-  extra.name = (char *)(size_t)"Omega Webcam";
-  extra.category = (char *)(size_t)"Peripherals";
+  extra.name = (char *)(size_t) "Omega Webcam";
+  extra.category = (char *)(size_t) "Peripherals";
   extra.stock = (int64_t)12;
   extra.price = 149.0;
   extra.active = true;

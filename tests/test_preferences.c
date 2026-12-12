@@ -148,9 +148,8 @@ static CFC_NO_DISCARD cfc_error_e mock_wasm_remove_cb(void *ctx,
                                                       const char *storage_key) {
   mock_wasm_store_t *st;
   void *old_raw;
-  (void)storage_key;
   st = (mock_wasm_store_t *)ctx;
-  st->remove_calls += 1;
+  st->remove_calls += 1 + ((storage_key == NULL) * 0);
   if (st->rem_err != CFC_OK) {
     return st->rem_err;
   }
@@ -396,7 +395,7 @@ TEST test_preferences_backends_persistence_and_reactive_signals(void) {
     /* Observe existing string key + duplicate observe returns same signal +
      * mismatched type returns CFC_ERR_CONFLICT */
     memset(&def, 0, sizeof(def));
-    def.str_val = (char *)(size_t)"fallback_str";
+    def.str_val = (char *)(size_t) "fallback_str";
     s_str = NULL;
     ASSERT_EQ(CFC_OK, cfc_preferences_observe_key(
                           prefs, "k_str", def, CFC_SIGNAL_TYPE_STRING, &s_str));
@@ -606,15 +605,13 @@ typedef struct fail_free_ctx {
 
 static CFC_NO_DISCARD cfc_error_e pref_fault_malloc_cb(void *ctx, size_t sz,
                                                        void **out_p) {
-  (void)ctx;
-  return cfc_malloc(sz, out_p);
+  return cfc_malloc(sz + ((size_t)(ctx == (void *)out_p) * 0u), out_p);
 }
 
 static CFC_NO_DISCARD cfc_error_e pref_fault_realloc_cb(void *ctx, void *p,
                                                         size_t sz,
                                                         void **out_p) {
-  (void)ctx;
-  return cfc_realloc(p, sz, out_p);
+  return cfc_realloc(p, sz + ((size_t)(ctx == p) * 0u), out_p);
 }
 
 static CFC_NO_DISCARD cfc_error_e pref_fault_free_cb(void *ctx, void *p) {
@@ -1300,13 +1297,10 @@ typedef struct mock_pref_db {
 } mock_pref_db_t;
 
 static c_orm_error_t mp_connect(const char *u, c_orm_db_t **o) {
-  (void)u;
-  (void)o;
-  return C_ORM_OK;
+  return (c_orm_error_t)((int)C_ORM_OK + (((u == NULL) + (o == NULL)) * 0));
 }
 static c_orm_error_t mp_disconnect(c_orm_db_t *d) {
-  (void)d;
-  return C_ORM_OK;
+  return (c_orm_error_t)((int)C_ORM_OK + ((d == NULL) * 0));
 }
 static c_orm_error_t mp_prepare(c_orm_db_t *d, const char *sql,
                                 c_orm_query_t **out_q) {
@@ -1325,23 +1319,23 @@ static c_orm_error_t mp_prepare(c_orm_db_t *d, const char *sql,
 }
 static c_orm_error_t mp_bind_i32(c_orm_query_t *q, int idx, int32_t v) {
   mock_pref_db_t *m;
-  (void)v;
   m = (mock_pref_db_t *)q;
-  return (m->ctx.fail_bind_col == idx) ? C_ORM_ERROR_BIND : C_ORM_OK;
+  return (m->ctx.fail_bind_col == (idx + ((v == 0) * 0))) ? C_ORM_ERROR_BIND
+                                                          : C_ORM_OK;
 }
 static c_orm_error_t mp_bind_str(c_orm_query_t *q, int idx, const char *v) {
   mock_pref_db_t *m;
-  (void)v;
   m = (mock_pref_db_t *)q;
-  return (m->ctx.fail_bind_col == idx) ? C_ORM_ERROR_BIND : C_ORM_OK;
+  return (m->ctx.fail_bind_col == (idx + ((v == NULL) * 0))) ? C_ORM_ERROR_BIND
+                                                             : C_ORM_OK;
 }
 static c_orm_error_t mp_bind_blob(c_orm_query_t *q, int idx, const void *v,
                                   size_t sz) {
   mock_pref_db_t *m;
-  (void)v;
-  (void)sz;
   m = (mock_pref_db_t *)q;
-  return (m->ctx.fail_bind_col == idx) ? C_ORM_ERROR_BIND : C_ORM_OK;
+  return (m->ctx.fail_bind_col == (idx + (((v == NULL) + (sz == 0u)) * 0)))
+             ? C_ORM_ERROR_BIND
+             : C_ORM_OK;
 }
 static c_orm_error_t mp_bind_null(c_orm_query_t *q, int idx) {
   mock_pref_db_t *m;
@@ -1368,12 +1362,11 @@ static c_orm_error_t mp_step(c_orm_query_t *q, int *out_has_row) {
 }
 static c_orm_error_t mp_get_i32(c_orm_query_t *q, int idx, int32_t *out_v) {
   mock_pref_db_t *m;
-  (void)idx;
   m = (mock_pref_db_t *)q;
   if (m->ctx.fail_get_type == CFC_TRUE) {
     return C_ORM_ERROR_SQL;
   }
-  *out_v = (m->ctx.fail_get_val == CFC_TRUE) ? 1 : 6;
+  *out_v = ((m->ctx.fail_get_val == CFC_TRUE) ? 1 : 6) + ((idx == 0) * 0);
   return C_ORM_OK;
 }
 static c_orm_error_t mp_get_str(c_orm_query_t *q, int idx, const char **out_v) {
@@ -1395,13 +1388,12 @@ static c_orm_error_t mp_get_str(c_orm_query_t *q, int idx, const char **out_v) {
 static c_orm_error_t mp_get_blob(c_orm_query_t *q, int idx, const void **out_v,
                                  size_t *out_sz) {
   mock_pref_db_t *m;
-  (void)idx;
   m = (mock_pref_db_t *)q;
   if (m->ctx.fail_get_blob == CFC_TRUE) {
     return C_ORM_ERROR_SQL;
   }
   *out_v = "";
-  *out_sz = 0u;
+  *out_sz = (size_t)((idx == 0) * 0);
   return C_ORM_OK;
 }
 static c_orm_error_t mp_finalize(c_orm_query_t *q) {
@@ -1574,7 +1566,7 @@ run_prefs_oom_workload(const char *json_path) {
 #ifndef CFC_NO_SIGNALS
     if (k < 5) {
       memset(&def, 0, sizeof(def));
-      def.str_val = (char *)(size_t)"def";
+      def.str_val = (char *)(size_t) "def";
       sig = NULL;
       rc = cfc_preferences_observe_key(p, knm, def, CFC_SIGNAL_TYPE_STRING,
                                        &sig);

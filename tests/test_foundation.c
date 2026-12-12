@@ -989,14 +989,13 @@ TEST test_sync_and_dispatcher(void) {
   rc = cfc_mutex_destroy(&mtx);
   ASSERT_EQ(CFC_OK, rc);
 #else
-  (void)mtx2;
-  rc = cfc_mutex_create(CFC_SYNC_MULTI_THREADED, NULL, &mtx);
+  rc = cfc_mutex_create(CFC_SYNC_MULTI_THREADED, NULL, &mtx2);
   ASSERT_EQ(CFC_OK, rc);
-  rc = cfc_mutex_lock(mtx);
+  rc = cfc_mutex_lock(mtx2);
   ASSERT_EQ(CFC_OK, rc);
-  rc = cfc_mutex_unlock(mtx);
+  rc = cfc_mutex_unlock(mtx2);
   ASSERT_EQ(CFC_OK, rc);
-  rc = cfc_mutex_destroy(&mtx);
+  rc = cfc_mutex_destroy(&mtx2);
   ASSERT_EQ(CFC_OK, rc);
   rc = cfc_mock_mutex_fail_reset();
   ASSERT_EQ(CFC_OK, rc);

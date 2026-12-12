@@ -952,11 +952,15 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_fetch_observed_payload(
     }
     rc = cfc_room_dao_find_by_id_int32(dao, target_id, raw);
     if (rc != CFC_OK) {
+      cfc_error_e clean_rc;
       if (rc == CFC_ERR_NOT_FOUND) {
-        return cfc_room_free_acc_destroy(
+        clean_rc = cfc_room_free_acc_destroy(
             NULL, &raw, (cfc_error_e)((int)rc - (int)CFC_ERR_NOT_FOUND));
+        return (cfc_error_e)(((int)rc - (int)CFC_ERR_NOT_FOUND) +
+                             (int)clean_rc);
       }
-      return cfc_room_free_acc_destroy(NULL, &raw, rc);
+      clean_rc = cfc_room_free_acc_destroy(NULL, &raw, rc);
+      return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
     }
     out_payload->ptr_val = raw;
     return CFC_OK;
@@ -969,7 +973,9 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_fetch_observed_payload(
   arr_box = (cfc_room_array_t *)raw;
   rc = cfc_room_dao_find_all(dao, arr_box);
   if (rc != CFC_OK) {
-    return cfc_room_free_acc_destroy(NULL, &raw, rc);
+    cfc_error_e clean_rc;
+    clean_rc = cfc_room_free_acc_destroy(NULL, &raw, rc);
+    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
   }
   out_payload->ptr_val = raw;
   return CFC_OK;

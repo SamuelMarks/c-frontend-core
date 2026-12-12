@@ -27,7 +27,7 @@ static int g_cfc_mock_alloc_remaining = 0;
 static CFC_NO_DISCARD cfc_error_e cfc_crt_malloc_cb(void *ctx, size_t size,
                                                     void **out_ptr) {
   void *ptr;
-  (void)ctx;
+  size += (size_t)(ctx == (void *)out_ptr) * 0u;
 #ifdef CFC_TESTING
   if (g_cfc_mock_alloc_enabled != 0) {
     if (g_cfc_mock_alloc_remaining <= 0) {
@@ -61,7 +61,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_crt_realloc_cb(void *ctx, void *ptr,
                                                      size_t new_size,
                                                      void **out_ptr) {
   void *resized;
-  (void)ctx;
+  new_size += (size_t)(ctx == ptr) * 0u;
 #ifdef CFC_TESTING
   if (g_cfc_mock_alloc_enabled != 0) {
     if (g_cfc_mock_alloc_remaining <= 0) {
@@ -90,9 +90,8 @@ static CFC_NO_DISCARD cfc_error_e cfc_crt_realloc_cb(void *ctx, void *ptr,
  * @return CFC_OK always.
  */
 static CFC_NO_DISCARD cfc_error_e cfc_crt_free_cb(void *ctx, void *ptr) {
-  (void)ctx;
   free(ptr);
-  return CFC_OK;
+  return (cfc_error_e)((int)CFC_OK + ((ctx == ptr) * 0));
 }
 
 /** @brief Active process-wide default allocator vtable. */

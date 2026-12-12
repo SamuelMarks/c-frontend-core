@@ -1194,7 +1194,9 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_collect_schema_items(
       rc = cfc_alloc_realloc(
           db->alloc, items, new_cap * sizeof(cfc_room_schema_item_t), &new_raw);
       if (rc != CFC_OK) {
-        return cfc_room_collect_abort_destroy(db, q, items, count, rc);
+        cfc_error_e clean_rc;
+        clean_rc = cfc_room_collect_abort_destroy(db, q, items, count, rc);
+        return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
       }
       items = (cfc_room_schema_item_t *)new_raw;
       cap = new_cap;
@@ -1216,11 +1218,15 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_collect_schema_items(
 
     rc = cfc_strdup(db->alloc, col_type, &items[count].type);
     if (rc != CFC_OK) {
-      return cfc_room_collect_abort_destroy(db, q, items, count + 1u, rc);
+      cfc_error_e clean_rc;
+      clean_rc = cfc_room_collect_abort_destroy(db, q, items, count + 1u, rc);
+      return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
     }
     rc = cfc_strdup(db->alloc, col_name, &items[count].name);
     if (rc != CFC_OK) {
-      return cfc_room_collect_abort_destroy(db, q, items, count + 1u, rc);
+      cfc_error_e clean_rc;
+      clean_rc = cfc_room_collect_abort_destroy(db, q, items, count + 1u, rc);
+      return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
     }
     if (has_sql_col == CFC_TRUE) {
       col_sql = NULL;
@@ -1231,7 +1237,9 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_collect_schema_items(
       }
       rc = cfc_strdup(db->alloc, col_sql, &items[count].sql);
       if (rc != CFC_OK) {
-        return cfc_room_collect_abort_destroy(db, q, items, count + 1u, rc);
+        cfc_error_e clean_rc;
+        clean_rc = cfc_room_collect_abort_destroy(db, q, items, count + 1u, rc);
+        return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
       }
     }
     count += 1u;

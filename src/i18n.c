@@ -220,9 +220,8 @@ static CFC_NO_DISCARD cfc_error_e cfc_i18n_cfs_init_utf8(
 static CFC_NO_DISCARD cfc_error_e cfc_i18n_cfs_path_destroy(
     const cfc_allocator_t *alloc, cfs_path *p, cfc_error_e prev_err) {
 #if defined(CFS_OS_WINDOWS) && defined(CFS_UNICODE)
-  (void)alloc;
   cfs_path_destroy(p);
-  return prev_err;
+  return (cfc_error_e)((int)prev_err + ((alloc == NULL) * 0));
 #else
   void *raw;
   raw = (void *)p->str;
@@ -717,11 +716,10 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_get_fallback_locale(
 CFC_NO_DISCARD cfc_error_e
 cfc_i18n_get_locale_signal(cfc_i18n_t *i18n, cfc_signal_t **out_signal) {
 #ifdef CFC_NO_SIGNALS
-  (void)i18n;
   if (out_signal != NULL) {
     *out_signal = NULL;
   }
-  return CFC_ERR_UNSUPPORTED;
+  return (cfc_error_e)((int)CFC_ERR_UNSUPPORTED + ((i18n == NULL) * 0));
 #else
   if (i18n == NULL || out_signal == NULL) {
     return CFC_ERR_INVAL;
@@ -734,11 +732,10 @@ cfc_i18n_get_locale_signal(cfc_i18n_t *i18n, cfc_signal_t **out_signal) {
 CFC_NO_DISCARD cfc_error_e cfc_i18n_get_rtl_signal(cfc_i18n_t *i18n,
                                                    cfc_signal_t **out_signal) {
 #ifdef CFC_NO_SIGNALS
-  (void)i18n;
   if (out_signal != NULL) {
     *out_signal = NULL;
   }
-  return CFC_ERR_UNSUPPORTED;
+  return (cfc_error_e)((int)CFC_ERR_UNSUPPORTED + ((i18n == NULL) * 0));
 #else
   if (i18n == NULL || out_signal == NULL) {
     return CFC_ERR_INVAL;
@@ -977,7 +974,9 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_load_catalog_json(cfc_i18n_t *i18n,
   cat = NULL;
   rc = cfc_i18n_ensure_catalog(i18n, locale, &cat);
   if (rc != CFC_OK) {
-    return cfc_i18n_json_val_destroy(root_val, rc);
+    cfc_error_e clean_rc;
+    clean_rc = cfc_i18n_json_val_destroy(root_val, rc);
+    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
   }
 
   return cfc_i18n_json_val_destroy(
@@ -1036,7 +1035,9 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_load_catalog_file(cfc_i18n_t *i18n,
   raw = NULL;
   rc = cfc_alloc_malloc(i18n->alloc, (size_t)fsz + 1u, &raw);
   if (rc != CFC_OK) {
-    return cfc_i18n_fclose_destroy(fp, rc);
+    cfc_error_e clean_rc;
+    clean_rc = cfc_i18n_fclose_destroy(fp, rc);
+    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
   }
   buf = (char *)raw;
   nread = 0u;

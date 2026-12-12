@@ -764,7 +764,7 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_create(
   }
 
   memset(&sval, 0, sizeof(sval));
-  sval.str_val = (char *)(size_t)"";
+  sval.str_val = (char *)(size_t) "";
   rc = cfc_signal_create_in_graph(graph, sval, CFC_SIGNAL_TYPE_STRING, &sopts,
                                   &ctrl->error_signal);
   if (rc != CFC_OK) {

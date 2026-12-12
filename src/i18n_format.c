@@ -183,18 +183,22 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_format_number(const char *locale,
 /* ========================================================================== */
 
 /**
- * @brief Uppercases an ASCII character if in `'a'..'z'`.
+ * @brief Uppercases an ASCII character if in `'A'..'Z'` or `'a'..'z'`.
  * @param ch Input character.
- * @return Uppercased ASCII character, or `'\0'` if not an ASCII letter.
+ * @param out_upper Non-NULL output receiving uppercased ASCII letter.
+ * @return `CFC_OK` if `ch` is an ASCII letter, or `CFC_ERR_INVAL`.
  */
-static char calc_iso_upper_letter(char ch) {
+static CFC_NO_DISCARD cfc_error_e cfc_i18n_iso_upper_letter(char ch,
+                                                            char *out_upper) {
   if (ch >= 'A' && ch <= 'Z') {
-    return ch;
+    *out_upper = ch;
+    return CFC_OK;
   }
   if (ch >= 'a' && ch <= 'z') {
-    return (char)(ch - ('a' - 'A'));
+    *out_upper = (char)(ch - ('a' - 'A'));
+    return CFC_OK;
   }
-  return '\0';
+  return CFC_ERR_INVAL;
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_i18n_format_currency(const char *locale,
@@ -226,9 +230,9 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_format_currency(const char *locale,
     return CFC_ERR_INVAL;
   }
   for (i = 0u; i < 3u; ++i) {
-    iso[i] = calc_iso_upper_letter(currency_code[i]);
-    if (iso[i] == '\0') {
-      return CFC_ERR_INVAL;
+    rc = cfc_i18n_iso_upper_letter(currency_code[i], &iso[i]);
+    if (rc != CFC_OK) {
+      return rc;
     }
   }
   iso[3] = '\0';
@@ -359,10 +363,11 @@ static int calc_has_gb_region(const char *locale) {
  * @brief Selects the default date format pattern for `locale`.
  * @param locale Optional BCP-47 locale tag.
  * @param lang Lowercased primary language subtag.
- * @return Static NUL-terminated format pattern string.
+ * @param out_pattern Output receiving static NUL-terminated format pattern.
+ * @return CFC_OK always.
  */
-static const char *find_default_date_pattern(const char *locale,
-                                             const char *lang) {
+static CFC_NO_DISCARD cfc_error_e cfc_i18n_select_date_pattern_destroy(
+    const char *locale, const char *lang, const char **out_pattern) {
   static const char *const ymd_langs[3] = {"ja", "zh", "ko"};
   static const char *const dot_langs[2] = {"de", "ru"};
   static const char *const dmy_langs[4] = {"fr", "es", "it", "pt"};
@@ -370,23 +375,28 @@ static const char *find_default_date_pattern(const char *locale,
 
   for (i = 0u; i < 3u; ++i) {
     if (strcmp(lang, ymd_langs[i]) == 0) {
-      return "%Y-%m-%d";
+      *out_pattern = "%Y-%m-%d";
+      return CFC_OK;
     }
   }
   for (i = 0u; i < 2u; ++i) {
     if (strcmp(lang, dot_langs[i]) == 0) {
-      return "%d.%m.%Y";
+      *out_pattern = "%d.%m.%Y";
+      return CFC_OK;
     }
   }
   for (i = 0u; i < 4u; ++i) {
     if (strcmp(lang, dmy_langs[i]) == 0) {
-      return "%d/%m/%Y";
+      *out_pattern = "%d/%m/%Y";
+      return CFC_OK;
     }
   }
   if (calc_has_gb_region(locale) != 0) {
-    return "%d/%m/%Y";
+    *out_pattern = "%d/%m/%Y";
+    return CFC_OK;
   }
-  return "%m/%d/%Y";
+  *out_pattern = "%m/%d/%Y";
+  return CFC_OK;
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_i18n_format_date(const char *locale,
@@ -425,9 +435,11 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_format_date(const char *locale,
   out_buf[0] = '\0';
 
   rc = cfc_i18n_extract_lang_destroy(locale, lang);
-  pat = (pattern != NULL && pattern[0] != '\0')
-            ? pattern
-            : find_default_date_pattern(locale, lang);
+  if (pattern != NULL && pattern[0] != '\0') {
+    pat = pattern;
+  } else {
+    rc = cfc_i18n_select_date_pattern_destroy(locale, lang, &pat);
+  }
 
   /* Floor-divide signed epoch_ms into UTC days and milliseconds-of-day */
   sec = epoch_ms / (int64_t)1000;

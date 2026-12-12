@@ -10,9 +10,7 @@ jobs:
   c-cmake-ci:
     uses: SamuelMarks/c-ci/.github/workflows/c-cmake-ci.yml@master
     with:
-      build_type: 'Release'
       cmake_configure_flags: '-DBUILD_TESTING=ON'
-      disable_env_inheritance: true
       run_valgrind: true
       msdos_testing: false
 
@@ -20,10 +18,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Checkout c-ci hooks
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: SamuelMarks/c-ci
           ref: master
@@ -53,11 +51,37 @@ jobs:
 
       - name: Check no-discard void casts (libclang)
         run: |
-          python3 .c-ci/precommit_hooks/check_no_discard_void_clang.py src tests --compile-args -Iinclude
+          python3 .c-ci/precommit_hooks/check_no_discard_void_clang.py --build-dir build_ci --no-default-exceptions src tests
 
       - name: Check strict error percolation (libclang)
         run: |
-          python3 .c-ci/precommit_hooks/check_error_percolation_clang.py src --compile-args -Iinclude
+          mapfile -t CLANG_ARGS < <(python3 -c '
+          import json, shlex, subprocess
+          res_dir = subprocess.check_output(["clang", "-print-resource-dir"], text=True).strip()
+          print("-resource-dir")
+          print(res_dir)
+          db = json.load(open("build_ci/compile_commands.json"))
+          seen = set()
+          for entry in db:
+              if "/src/" in entry.get("file", ""):
+                  toks = shlex.split(entry["command"]) if "command" in entry else entry["arguments"]
+                  i = 0
+                  while i < len(toks):
+                      t = toks[i]
+                      if t in ("-I", "-isystem", "-isysroot", "-D") and i + 1 < len(toks):
+                          pair = (t, toks[i + 1])
+                          if pair not in seen:
+                              seen.add(pair)
+                              print(t)
+                              print(toks[i + 1])
+                          i += 2
+                          continue
+                      if t.startswith(("-I", "-isystem", "-D")) and t not in seen:
+                          seen.add(t)
+                          print(t)
+                      i += 1
+          ')
+          python3 .c-ci/precommit_hooks/check_error_percolation_clang.py src --compile-args "${CLANG_ARGS[@]}"
 
       - name: Verify 100% test and documentation coverage
         run: |

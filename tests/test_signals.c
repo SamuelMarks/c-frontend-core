@@ -397,8 +397,7 @@ static CFC_NO_DISCARD cfc_error_e custom_mod10_eq_cb(cfc_signal_payload_u a,
  * @return CFC_OK or g_custom_dtor_fail_rc.
  */
 static CFC_NO_DISCARD cfc_error_e custom_dtor_cb(cfc_signal_payload_u val) {
-  (void)val;
-  g_custom_dtor_calls += 1;
+  g_custom_dtor_calls += 1 + ((val.ptr_val == NULL) * 0);
   return g_custom_dtor_fail_rc;
 }
 

@@ -161,29 +161,58 @@ static uint64_t g_cfc_nonce_counter = (uint64_t)1u;
 #define CFC_ROTL32(v, n) (((v) << (n)) | ((v) >> (32 - (n))))
 #define CFC_ROTR32(v, n) (((v) >> (n)) | ((v) << (32 - (n))))
 
+/**
+ * @brief Decodes a 32-bit unsigned integer from 4 little-endian bytes.
+ * @param p Non-NULL pointer to 4 bytes.
+ * @return Decoded 32-bit unsigned integer.
+ */
 static uint32_t calc_le32(const unsigned char *p) {
   return ((uint32_t)p[0]) | (((uint32_t)p[1]) << 8) | (((uint32_t)p[2]) << 16) |
          (((uint32_t)p[3]) << 24);
 }
 
-static void write_le32(unsigned char *p, uint32_t v) {
+/**
+ * @brief Encodes a 32-bit unsigned integer into 4 little-endian bytes.
+ * @param p Non-NULL output buffer of 4 bytes.
+ * @param v 32-bit integer value to encode.
+ * @return `CFC_OK` always.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_write_le32_destroy(unsigned char *p,
+                                                         uint32_t v) {
   p[0] = (unsigned char)(v & 0xFFu);
   p[1] = (unsigned char)((v >> 8) & 0xFFu);
   p[2] = (unsigned char)((v >> 16) & 0xFFu);
   p[3] = (unsigned char)((v >> 24) & 0xFFu);
+  return CFC_OK;
 }
 
-static void write_be32(unsigned char *p, uint32_t v) {
+/**
+ * @brief Encodes a 32-bit unsigned integer into 4 big-endian bytes.
+ * @param p Non-NULL output buffer of 4 bytes.
+ * @param v 32-bit integer value to encode.
+ * @return `CFC_OK` always.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_write_be32_destroy(unsigned char *p,
+                                                         uint32_t v) {
   p[0] = (unsigned char)((v >> 24) & 0xFFu);
   p[1] = (unsigned char)((v >> 16) & 0xFFu);
   p[2] = (unsigned char)((v >> 8) & 0xFFu);
   p[3] = (unsigned char)(v & 0xFFu);
+  return CFC_OK;
 }
 
-static int calc_chacha20_xor(const unsigned char key[32],
-                             const unsigned char nonce[12],
-                             const unsigned char *in, unsigned char *out,
-                             size_t len) {
+/**
+ * @brief Encrypts or decrypts `len` bytes using RFC 8439 ChaCha20 (counter 1).
+ * @param key 32-byte ChaCha20 key.
+ * @param nonce 12-byte ChaCha20 nonce.
+ * @param in Input plaintext/ciphertext buffer.
+ * @param out Output ciphertext/plaintext buffer.
+ * @param len Number of bytes to process.
+ * @return `CFC_OK` always.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_chacha20_xor_destroy(
+    const unsigned char key[32], const unsigned char nonce[12],
+    const unsigned char *in, unsigned char *out, size_t len) {
   uint32_t st[16];
   uint32_t wk[16];
   unsigned char ks[64];
@@ -242,7 +271,11 @@ static int calc_chacha20_xor(const unsigned char key[32],
       }
     }
     for (i = 0u; i < 16u; ++i) {
-      write_le32(ks + (i * 4u), wk[i] + st[i]);
+      cfc_error_e wrc;
+      wrc = cfc_write_le32_destroy(ks + (i * 4u), wk[i] + st[i]);
+      if (wrc != CFC_OK) {
+        return wrc;
+      }
     }
     blk = ((len - off) > 64u) ? 64u : (len - off);
     for (i = 0u; i < blk; ++i) {
@@ -250,10 +283,17 @@ static int calc_chacha20_xor(const unsigned char key[32],
     }
     off += blk;
   }
-  return 0;
+  return CFC_OK;
 }
 
-static int calc_sha256_block(uint32_t h[8], const unsigned char blk[64]) {
+/**
+ * @brief Compresses one 64-byte block into FIPS 180-4 SHA-256 state `h`.
+ * @param h 8-word SHA-256 hash state updated in place.
+ * @param blk 64-byte message block.
+ * @return `CFC_OK` always.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_sha256_block_destroy(uint32_t h[8], const unsigned char blk[64]) {
   static const uint32_t k256[64] = {
       0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu,
       0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u, 0xd807aa98u, 0x12835b01u,
@@ -314,21 +354,29 @@ static int calc_sha256_block(uint32_t h[8], const unsigned char blk[64]) {
   h[5] += f;
   h[6] += g;
   h[7] += hh;
-  return 0;
+  return CFC_OK;
 }
 
-static int calc_hmac_sha256(const unsigned char key[32],
-                            const unsigned char *msg, size_t msg_len,
-                            unsigned char out_tag[32]) {
+/**
+ * @brief Computes a 32-byte RFC 2104 HMAC-SHA256 tag over `msg`.
+ * @param key 32-byte HMAC key.
+ * @param msg Input message bytes.
+ * @param msg_len Byte length of `msg`.
+ * @param out_tag 32-byte destination tag buffer.
+ * @return `CFC_OK` always.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_hmac_sha256_destroy(const unsigned char key[32], const unsigned char *msg,
+                        size_t msg_len, unsigned char out_tag[32]) {
   unsigned char pad[64];
   unsigned char blk[64];
   unsigned char inner[32];
   uint32_t h[8];
   size_t pass;
   size_t i;
-  int acc;
+  cfc_error_e rc;
 
-  acc = 0;
+  rc = CFC_OK;
   for (pass = 0u; pass < 2u; ++pass) {
     const unsigned char *src;
     size_t slen;
@@ -351,11 +399,11 @@ static int calc_hmac_sha256(const unsigned char key[32],
     h[5] = 0x9b05688cu;
     h[6] = 0x1f83d9abu;
     h[7] = 0x5be0cd19u;
-    acc += calc_sha256_block(h, pad);
+    rc = cfc_pref_err_acc_destroy(cfc_sha256_block_destroy(h, pad), rc);
 
     i = 0u;
     while (i + 64u <= slen) {
-      acc += calc_sha256_block(h, src + i);
+      rc = cfc_pref_err_acc_destroy(cfc_sha256_block_destroy(h, src + i), rc);
       i += 64u;
     }
     rem = slen - i;
@@ -365,18 +413,24 @@ static int calc_hmac_sha256(const unsigned char key[32],
     }
     blk[rem] = 0x80u;
     if (rem >= 56u) {
-      acc += calc_sha256_block(h, blk);
+      rc = cfc_pref_err_acc_destroy(cfc_sha256_block_destroy(h, blk), rc);
       memset(blk, 0, sizeof(blk));
     }
     total_bits = ((uint64_t)(64u + slen)) * (uint64_t)8u;
-    write_be32(blk + 56, (uint32_t)(total_bits >> 32));
-    write_be32(blk + 60, (uint32_t)(total_bits & 0xFFFFFFFFu));
-    acc += calc_sha256_block(h, blk);
+    rc = cfc_pref_err_acc_destroy(
+        cfc_write_be32_destroy(blk + 56, (uint32_t)(total_bits >> 32)), rc);
+    rc = cfc_pref_err_acc_destroy(
+        cfc_write_be32_destroy(blk + 60, (uint32_t)(total_bits & 0xFFFFFFFFu)),
+        rc);
+    rc = cfc_pref_err_acc_destroy(cfc_sha256_block_destroy(h, blk), rc);
     for (i = 0u; i < 8u; ++i) {
-      write_be32(((pass == 0u) ? inner : out_tag) + (i * 4u), h[i]);
+      rc = cfc_pref_err_acc_destroy(
+          cfc_write_be32_destroy(((pass == 0u) ? inner : out_tag) + (i * 4u),
+                                 h[i]),
+          rc);
     }
   }
-  return acc;
+  return rc;
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_preferences_set_encryption_key(
@@ -408,7 +462,6 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_set_secret(cfc_preferences_t *prefs,
   unsigned char nonce[12];
   unsigned char mac_key[32];
   size_t i;
-  int acc;
   cfc_error_e rc;
 
   if (prefs == NULL || key == NULL || key[0] == '\0' || plaintext == NULL) {
@@ -423,18 +476,27 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_set_secret(cfc_preferences_t *prefs,
   }
   wire = (unsigned char *)wire_raw;
   memset(nonce, 0, sizeof(nonce));
-  write_le32(nonce, (uint32_t)(g_cfc_nonce_counter & 0xFFFFFFFFu));
-  write_le32(nonce + 4, (uint32_t)(g_cfc_nonce_counter >> 32));
+  rc = cfc_write_le32_destroy(nonce,
+                              (uint32_t)(g_cfc_nonce_counter & 0xFFFFFFFFu));
+  rc = cfc_pref_err_acc_destroy(
+      cfc_write_le32_destroy(nonce + 4, (uint32_t)(g_cfc_nonce_counter >> 32)),
+      rc);
   g_cfc_nonce_counter += (uint64_t)1u;
   memcpy(wire, nonce, 12u);
 
-  acc = calc_chacha20_xor(g_cfc_fallback_key, nonce,
-                          (const unsigned char *)plaintext, wire + 12u, pt_len);
-  acc += calc_hmac_sha256(g_cfc_fallback_key, (const unsigned char *)"mac", 3u,
-                          mac_key);
-  acc += calc_hmac_sha256(mac_key, wire, 12u + pt_len, wire + 12u + pt_len);
-  rc =
-      (cfc_error_e)((int)cfc_secure_zero(mac_key, sizeof(mac_key)) + (acc * 0));
+  rc = cfc_pref_err_acc_destroy(
+      cfc_chacha20_xor_destroy(g_cfc_fallback_key, nonce,
+                               (const unsigned char *)plaintext, wire + 12u,
+                               pt_len),
+      rc);
+  rc = cfc_pref_err_acc_destroy(
+      cfc_hmac_sha256_destroy(g_cfc_fallback_key, (const unsigned char *)"mac",
+                              3u, mac_key),
+      rc);
+  rc = cfc_pref_err_acc_destroy(
+      cfc_hmac_sha256_destroy(mac_key, wire, 12u + pt_len, wire + 12u + pt_len),
+      rc);
+  rc = cfc_pref_err_acc_destroy(cfc_secure_zero(mac_key, sizeof(mac_key)), rc);
 
   hex_raw = NULL;
   rc = cfc_pref_err_acc_destroy(
@@ -470,7 +532,6 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_get_secret(
   unsigned char diff;
   size_t i;
   size_t k;
-  int acc;
   cfc_error_e rc;
 
   if (out_plaintext != NULL) {
@@ -517,11 +578,11 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_get_secret(
     bin[i] = (unsigned char)((nib[0] << 4) | nib[1]);
   }
   pt_len = blen - 44u;
-  acc = calc_hmac_sha256(g_cfc_fallback_key, (const unsigned char *)"mac", 3u,
-                         mac_key);
-  acc += calc_hmac_sha256(mac_key, bin, 12u + pt_len, tag);
-  rc =
-      (cfc_error_e)((int)cfc_secure_zero(mac_key, sizeof(mac_key)) + (acc * 0));
+  rc = cfc_hmac_sha256_destroy(g_cfc_fallback_key, (const unsigned char *)"mac",
+                               3u, mac_key);
+  rc = cfc_pref_err_acc_destroy(
+      cfc_hmac_sha256_destroy(mac_key, bin, 12u + pt_len, tag), rc);
+  rc = cfc_pref_err_acc_destroy(cfc_secure_zero(mac_key, sizeof(mac_key)), rc);
   diff = 0u;
   for (i = 0u; i < 32u; ++i) {
     diff |= (unsigned char)(bin[12u + pt_len + i] ^ tag[i]);
@@ -538,12 +599,14 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_get_secret(
   }
   pt = (char *)pt_raw;
   if (pt_len > 0u) {
-    acc += calc_chacha20_xor(g_cfc_fallback_key, bin, bin + 12u,
-                             (unsigned char *)pt, pt_len);
+    rc = cfc_pref_err_acc_destroy(
+        cfc_chacha20_xor_destroy(g_cfc_fallback_key, bin, bin + 12u,
+                                 (unsigned char *)pt, pt_len),
+        rc);
   }
-  pt[pt_len] = (char)('\0' + (acc * 0));
+  pt[pt_len] = '\0';
   *out_plaintext = pt;
-  return cfc_pref_free_acc_destroy(prefs->alloc, &bin_raw, CFC_OK);
+  return cfc_pref_free_acc_destroy(prefs->alloc, &bin_raw, rc);
 }
 
 #endif /* !CFC_NO_ROOM */

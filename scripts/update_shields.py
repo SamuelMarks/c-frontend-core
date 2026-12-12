@@ -5,38 +5,114 @@ Verifies Doxygen XML symbol coverage and gcovr line, function, and branch
 coverage across `include/cfc/` and `src/`.
 """
 
+from __future__ import annotations
+
 import argparse
 import glob
 import os
 import re
+import shutil
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
-from typing import Any, List, Tuple
+from typing import Any
 
 
-def run_cmd(cmd: List[str], **kwargs: Any) -> None:
+def run_cmd(cmd: list[str], **kwargs: Any) -> None:
     """Run a shell command and raise on non-zero exit."""
     print(f"Running: {' '.join(cmd)}")
     subprocess.check_call(cmd, **kwargs)
 
 
+def _remove_gcda_files(build_dir: str) -> None:
+    """Remove stale .gcda profiling files under build_dir before re-running tests."""
+    for root, _, files in os.walk(build_dir):
+        for fname in files:
+            if fname.endswith(".gcda"):
+                try:
+                    os.remove(os.path.join(root, fname))
+                except OSError:
+                    pass
+
+
+def _is_coverage_stale(build_dir: str) -> bool:
+    """Return True if build_dir lacks .gcda files or sources are newer than .gcda."""
+    if not os.path.isdir(build_dir):
+        return True
+    gcda_mtimes: list[float] = []
+    for root, _, files in os.walk(build_dir):
+        if "_deps" in root:
+            continue
+        for fname in files:
+            if fname.endswith(".gcda"):
+                gcda_mtimes.append(os.path.getmtime(os.path.join(root, fname)))
+    if not gcda_mtimes:
+        return True
+    cov_mtime = min(gcda_mtimes)
+    for check_path in ("CMakeLists.txt", "src", "include", "tests"):
+        if os.path.isfile(check_path):
+            if os.path.getmtime(check_path) > cov_mtime:
+                return True
+        elif os.path.isdir(check_path):
+            for root, _, files in os.walk(check_path):
+                for fname in files:
+                    if (
+                        fname.endswith((".c", ".h", ".txt", ".cmake"))
+                        and os.path.getmtime(os.path.join(root, fname)) > cov_mtime
+                    ):
+                        return True
+    return False
+
+
+def _is_relocated_build_dir(build_dir: str) -> bool:
+    """Return True if build_dir contains CMake artifacts created at another path."""
+    abs_build = os.path.realpath(build_dir)
+    for marker in ("CMakeCache.txt", "Makefile", "compile_commands.json"):
+        mpath = os.path.join(build_dir, marker)
+        if os.path.isfile(mpath):
+            try:
+                with open(mpath, "r", encoding="utf-8", errors="ignore") as fh:
+                    head = fh.read(16384)
+                if marker == "CMakeCache.txt":
+                    match = re.search(
+                        r"^CMAKE_CACHEFILE_DIR:INTERNAL=(.+)$", head, re.MULTILINE
+                    )
+                    if match and os.path.realpath(match.group(1).strip()) != abs_build:
+                        return True
+                elif abs_build not in head:
+                    return True
+            except OSError:
+                return True
+    return False
+
+
 def ensure_coverage_data(build_dir: str) -> None:
     """Configure, build, and run tests with coverage enabled."""
     env = os.environ.copy()
+    for git_var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        env.pop(git_var, None)
     env["ASAN_OPTIONS"] = "allocator_may_return_null=1"
-    run_cmd(
-        [
-            "cmake",
-            "-B",
-            build_dir,
-            "-S",
-            ".",
-            "-DBUILD_TESTING=ON",
-            "-DCFC_ENABLE_COVERAGE=ON",
-        ],
-        env=env,
-    )
+    if os.path.isdir(build_dir) and _is_relocated_build_dir(build_dir):
+        shutil.rmtree(build_dir, ignore_errors=True)
+    had_existing_dir = os.path.isdir(build_dir)
+    if had_existing_dir:
+        _remove_gcda_files(build_dir)
+    cmake_cfg_cmd = [
+        "cmake",
+        "-B",
+        build_dir,
+        "-S",
+        ".",
+        "-DBUILD_TESTING=ON",
+        "-DCFC_ENABLE_COVERAGE=ON",
+    ]
+    try:
+        run_cmd(cmake_cfg_cmd, env=env)
+    except subprocess.CalledProcessError:
+        if not had_existing_dir:
+            raise
+        shutil.rmtree(build_dir, ignore_errors=True)
+        run_cmd(cmake_cfg_cmd, env=env)
     run_cmd(["cmake", "--build", build_dir, "--parallel"], env=env)
     run_cmd(
         ["ctest", "--test-dir", build_dir, "--output-on-failure", "--timeout", "120"],
@@ -44,9 +120,9 @@ def ensure_coverage_data(build_dir: str) -> None:
     )
 
 
-def get_test_coverage(build_dir: str) -> Tuple[float, float, float]:
+def get_test_coverage(build_dir: str) -> tuple[float, float, float]:
     """Calculate (line_pct, func_pct, branch_pct) test coverage via gcovr."""
-    if not os.path.isdir(build_dir):
+    if _is_coverage_stale(build_dir):
         ensure_coverage_data(build_dir)
 
     gcovr_cmd = [
@@ -54,6 +130,7 @@ def get_test_coverage(build_dir: str) -> Tuple[float, float, float]:
         "-s",
         "-r",
         ".",
+        build_dir,
         "--object-directory",
         build_dir,
         "-f",
@@ -61,10 +138,10 @@ def get_test_coverage(build_dir: str) -> Tuple[float, float, float]:
         "-f",
         "include/.*",
     ]
-    result = subprocess.run(gcovr_cmd, capture_output=True, text=True)
+    result = subprocess.run(gcovr_cmd, capture_output=True, text=True, check=False)
     if result.returncode != 0 or "(0 out of " in result.stdout:
         ensure_coverage_data(build_dir)
-        result = subprocess.run(gcovr_cmd, capture_output=True, text=True)
+        result = subprocess.run(gcovr_cmd, capture_output=True, text=True, check=False)
 
     if result.returncode != 0:
         print(result.stderr, file=sys.stderr)
@@ -92,7 +169,16 @@ def _has_text_or_children(elem: Any) -> bool:
 
 def get_doc_coverage() -> float:
     """Run Doxygen and compute percentage of documented symbols from XML."""
-    run_cmd(["doxygen", "Doxyfile"], cwd="docs")
+    shutil.rmtree("docs/xml", ignore_errors=True)
+    try:
+        run_cmd(["doxygen", "Doxyfile"], cwd="docs")
+    except subprocess.CalledProcessError as exc:
+        if exc.returncode < 0:
+            shutil.rmtree("docs/html", ignore_errors=True)
+            shutil.rmtree("docs/xml", ignore_errors=True)
+            run_cmd(["doxygen", "Doxyfile"], cwd="docs")
+        else:
+            raise
     total = 0
     documented = 0
 
@@ -174,7 +260,9 @@ def update_readme(test_cov: float, doc_cov: float) -> None:
         f"{doc_cov:.1f}%25-{get_color(doc_cov)})"
     )
 
-    test_pat = r"!\[Test Coverage\]\(https://img\.shields\.io/badge/Test_Coverage-[^\)]+\)"
+    test_pat = (
+        r"!\[Test Coverage\]\(https://img\.shields\.io/badge/Test_Coverage-[^\)]+\)"
+    )
     doc_pat = r"!\[Doc Coverage\]\(https://img\.shields\.io/badge/Doc_Coverage-[^\)]+\)"
 
     if re.search(test_pat, content):
@@ -212,17 +300,14 @@ def main() -> int:
         f"Coverage Summary -> Lines: {line_cov:.1f}%, Functions: {func_cov:.1f}%, "
         f"Branches: {branch_cov:.1f}%, Docs: {doc_cov:.1f}%"
     )
-    update_readme(line_cov, doc_cov)
 
-    if args.check_100:
-        if (
-            line_cov < 100.0
-            or func_cov < 100.0
-            or branch_cov < 100.0
-            or doc_cov < 100.0
-        ):
-            print("ERROR: Coverage below 100.0% gate!", file=sys.stderr)
-            return 1
+    if args.check_100 and (
+        line_cov < 100.0 or func_cov < 100.0 or branch_cov < 100.0 or doc_cov < 100.0
+    ):
+        print("ERROR: Coverage below 100.0% gate!", file=sys.stderr)
+        return 1
+
+    update_readme(line_cov, doc_cov)
     return 0
 
 

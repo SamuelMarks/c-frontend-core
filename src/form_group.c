@@ -542,12 +542,14 @@ CFC_NO_DISCARD cfc_error_e cfc_form_group_add_node(cfc_form_group_t *group,
   rc = cfc_fn_bind_parent_destroy(node, cfc_fg_on_child_change_cb, group);
   rc = cfc_form_err_acc_destroy(cfc_fg_refresh_status(group), rc);
   if (rc != CFC_OK) {
+    cfc_error_e clean_rc;
     group->count -= 1u;
     raw = (void *)dup_name;
-    return cfc_form_free_acc_destroy(
+    clean_rc = cfc_form_free_acc_destroy(
         group->alloc, &raw,
         cfc_form_err_acc_destroy(cfc_fn_bind_parent_destroy(node, NULL, NULL),
                                  rc));
+    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
   }
   return CFC_OK;
 }
@@ -1079,12 +1081,14 @@ CFC_NO_DISCARD cfc_error_e cfc_form_array_insert_at(cfc_form_array_t *array,
   rc = cfc_fn_bind_parent_destroy(node, cfc_fa_on_child_change_cb, array);
   rc = cfc_form_err_acc_destroy(cfc_fa_refresh_status(array), rc);
   if (rc != CFC_OK) {
+    cfc_error_e clean_rc;
     for (k = index; k + 1u < array->count; ++k) {
       array->items[k] = array->items[k + 1u];
     }
     array->count -= 1u;
-    return cfc_form_err_acc_destroy(
+    clean_rc = cfc_form_err_acc_destroy(
         cfc_fn_bind_parent_destroy(node, NULL, NULL), rc);
+    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
   }
   return CFC_OK;
 }

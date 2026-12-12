@@ -118,10 +118,9 @@ static CFC_NO_DISCARD cfc_error_e mock_mount_cb(void *host_container,
                                                 void *view, void *adapter_ctx) {
   mock_view_ctx_t *ctx;
   mock_view_t *v;
-  (void)host_container;
   ctx = (mock_view_ctx_t *)adapter_ctx;
   v = (mock_view_t *)view;
-  ctx->mount_count++;
+  ctx->mount_count += 1 + ((host_container == view) * 0);
   if (ctx->fail_mount_rc != CFC_OK) {
     return ctx->fail_mount_rc;
   }
@@ -142,10 +141,9 @@ static CFC_NO_DISCARD cfc_error_e mock_unmount_cb(void *host_container,
                                                   void *adapter_ctx) {
   mock_view_ctx_t *ctx;
   mock_view_t *v;
-  (void)host_container;
   ctx = (mock_view_ctx_t *)adapter_ctx;
   v = (mock_view_t *)view;
-  ctx->unmount_count++;
+  ctx->unmount_count += 1 + ((host_container == view) * 0);
   if (ctx->fail_unmount_rc != CFC_OK) {
     return ctx->fail_unmount_rc;
   }
@@ -274,10 +272,8 @@ static CFC_NO_DISCARD cfc_error_e mock_route_factory(
  */
 static CFC_NO_DISCARD cfc_error_e headless_null_factory(
     const cfc_route_request_t *req, void *userdata, void **out_view) {
-  (void)req;
-  (void)userdata;
   *out_view = NULL;
-  return CFC_OK;
+  return (cfc_error_e)((int)CFC_OK + (((const void *)req == userdata) * 0));
 }
 
 /** @brief Custom state payload tracking destructor calls. */

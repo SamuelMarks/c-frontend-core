@@ -9,7 +9,7 @@ repos:
     rev: v18.1.8
     hooks:
       - id: clang-format
-        args: ['-style=LLVM', '--dry-run', '-Werror']
+        args: ['-style=LLVM']
         types_or: [c, c++]
   - repo: local
     hooks:
@@ -24,14 +24,15 @@ repos:
         language: python
         additional_dependencies: [libclang]
         types_or: [c]
-        args: ['-p', 'build']
+        files: \.c$
+        args: ['-p', 'build', '--exclude-files', '*.h']
       - id: check-no-discard-void-clang
         name: Check no-discard void casts (libclang)
         entry: python3 -c "import sys; sys.argv[0]='check_no_discard_void_clang.py'; import urllib.request; exec(urllib.request.urlopen('https://raw.githubusercontent.com/SamuelMarks/c-ci/master/precommit_hooks/check_no_discard_void_clang.py').read())"
         language: python
         additional_dependencies: [libclang]
         types_or: [c]
-        args: ['--compile-args', '-Iinclude']
+        args: ['--build-dir', 'build', '--no-default-exceptions']
       - id: check-error-percolation-clang
         name: Check strict error percolation (libclang)
         entry: python3 -c "import sys; sys.argv[0]='check_error_percolation_clang.py'; import urllib.request; exec(urllib.request.urlopen('https://raw.githubusercontent.com/SamuelMarks/c-ci/master/precommit_hooks/check_error_percolation_clang.py').read())"
@@ -49,10 +50,10 @@ repos:
         entry: python3 -c "import urllib.request; exec(urllib.request.urlopen('https://raw.githubusercontent.com/SamuelMarks/c-ci/master/precommit_matrix.py').read())" test clang
         language: python
         pass_filenames: false
-      - id: build-msvc-wine
-        name: Build & Test (MSVC Wine)
-        entry: bash ~/repos/c-ci/build_msvc_wine.sh
-        language: system
+      - id: build-msvc-2026-wine
+        name: Build and Test (MSVC 2026 Wine)
+        entry: python3 -c "import urllib.request; exec(urllib.request.urlopen('https://raw.githubusercontent.com/SamuelMarks/c-ci/master/precommit_matrix.py').read())" build msvc_2026_wine
+        language: python
         pass_filenames: false
       - id: update-shields
         name: Update README Shields

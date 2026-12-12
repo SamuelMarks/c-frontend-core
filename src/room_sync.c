@@ -231,16 +231,19 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_peek_etag_destroy(
  * @param query Non-NULL prepared statement.
  * @param index 1-based parameter index.
  * @param val Optional string value.
- * @return `C_ORM_OK` on success, or driver bind error.
+ * @return `CFC_OK` on success, or mapped driver bind error.
  */
-static CFC_NO_DISCARD c_orm_error_t cfc_room_bind_opt_str(c_orm_db_t *orm_db,
-                                                          c_orm_query_t *query,
-                                                          int index,
-                                                          const char *val) {
+static CFC_NO_DISCARD cfc_error_e cfc_room_bind_opt_str(c_orm_db_t *orm_db,
+                                                        c_orm_query_t *query,
+                                                        int index,
+                                                        const char *val) {
+  cfc_error_e tmp;
+
   if (val != NULL && val[0] != '\0') {
-    return orm_db->vtable->bind_string(query, index, val);
+    return cfc_room_orm_err_ex(orm_db->vtable->bind_string(query, index, val),
+                               &tmp);
   }
-  return orm_db->vtable->bind_null(query, index);
+  return cfc_room_orm_err_ex(orm_db->vtable->bind_null(query, index), &tmp);
 }
 
 /**
@@ -864,6 +867,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_sync_write_outbox_row(
   c_orm_query_t *q;
   c_orm_error_t orm_rc;
   cfc_error_e tmp;
+  cfc_error_e rc;
   int has_row;
 
   orm_db = sync->dao->db->orm_db;
@@ -893,20 +897,22 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_sync_write_outbox_row(
     return cfc_room_stmt_fin_destroy(orm_db, q,
                                      cfc_room_orm_err_ex(orm_rc, &tmp));
   }
-  orm_rc = cfc_room_bind_opt_str(orm_db, q, 5, base_etag);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_room_stmt_fin_destroy(orm_db, q,
-                                     cfc_room_orm_err_ex(orm_rc, &tmp));
+  rc = cfc_room_bind_opt_str(orm_db, q, 5, base_etag);
+  if (rc != CFC_OK) {
+    cfc_error_e clean_rc;
+    clean_rc = cfc_room_stmt_fin_destroy(orm_db, q, rc);
+    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
   }
   orm_rc = orm_db->vtable->bind_int32(q, 6, retry_count);
   if (orm_rc != C_ORM_OK) {
     return cfc_room_stmt_fin_destroy(orm_db, q,
                                      cfc_room_orm_err_ex(orm_rc, &tmp));
   }
-  orm_rc = cfc_room_bind_opt_str(orm_db, q, 7, last_error);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_room_stmt_fin_destroy(orm_db, q,
-                                     cfc_room_orm_err_ex(orm_rc, &tmp));
+  rc = cfc_room_bind_opt_str(orm_db, q, 7, last_error);
+  if (rc != CFC_OK) {
+    cfc_error_e clean_rc;
+    clean_rc = cfc_room_stmt_fin_destroy(orm_db, q, rc);
+    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
   }
 
   has_row = 0;
@@ -1252,7 +1258,9 @@ CFC_NO_DISCARD cfc_error_e cfc_room_sync_get_cursor(
       }
       rc = cfc_strcpy_s(out_cursor_buf, cursor_buf_cap, s_col);
       if (rc != CFC_OK) {
-        return cfc_room_stmt_fin_destroy(orm_db, q, rc);
+        cfc_error_e clean_rc;
+        clean_rc = cfc_room_stmt_fin_destroy(orm_db, q, rc);
+        return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
       }
     }
   }
@@ -1273,7 +1281,9 @@ CFC_NO_DISCARD cfc_error_e cfc_room_sync_get_cursor(
       }
       rc = cfc_strcpy_s(out_etag_buf, etag_buf_cap, s_col);
       if (rc != CFC_OK) {
-        return cfc_room_stmt_fin_destroy(orm_db, q, rc);
+        cfc_error_e clean_rc;
+        clean_rc = cfc_room_stmt_fin_destroy(orm_db, q, rc);
+        return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
       }
     }
   }
@@ -1308,6 +1318,7 @@ cfc_room_sync_save_cursor(cfc_room_sync_t *sync, const char *cursor,
   c_orm_query_t *q;
   c_orm_error_t orm_rc;
   cfc_error_e tmp;
+  cfc_error_e rc;
   int has_row;
 
   orm_db = sync->dao->db->orm_db;
@@ -1321,15 +1332,17 @@ cfc_room_sync_save_cursor(cfc_room_sync_t *sync, const char *cursor,
     return cfc_room_stmt_fin_destroy(orm_db, q,
                                      cfc_room_orm_err_ex(orm_rc, &tmp));
   }
-  orm_rc = cfc_room_bind_opt_str(orm_db, q, 2, cursor);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_room_stmt_fin_destroy(orm_db, q,
-                                     cfc_room_orm_err_ex(orm_rc, &tmp));
+  rc = cfc_room_bind_opt_str(orm_db, q, 2, cursor);
+  if (rc != CFC_OK) {
+    cfc_error_e clean_rc;
+    clean_rc = cfc_room_stmt_fin_destroy(orm_db, q, rc);
+    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
   }
-  orm_rc = cfc_room_bind_opt_str(orm_db, q, 3, etag);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_room_stmt_fin_destroy(orm_db, q,
-                                     cfc_room_orm_err_ex(orm_rc, &tmp));
+  rc = cfc_room_bind_opt_str(orm_db, q, 3, etag);
+  if (rc != CFC_OK) {
+    cfc_error_e clean_rc;
+    clean_rc = cfc_room_stmt_fin_destroy(orm_db, q, rc);
+    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
   }
   orm_rc = orm_db->vtable->bind_int64(q, 4, synced_at);
   if (orm_rc != C_ORM_OK) {
@@ -2025,10 +2038,10 @@ cfc_room_sync_refresh_oauth2(cfc_room_sync_t *sync) {
   req.url = sync->oauth2_refresh_url;
   req.body = (void *)form_body;
   req.body_len = strlen(form_body);
-  hdrs[0].key = (char *)(size_t)"Content-Type";
-  hdrs[0].value = (char *)(size_t)"application/x-www-form-urlencoded";
-  hdrs[1].key = (char *)(size_t)"Accept";
-  hdrs[1].value = (char *)(size_t)"application/json";
+  hdrs[0].key = (char *)(size_t) "Content-Type";
+  hdrs[0].value = (char *)(size_t) "application/x-www-form-urlencoded";
+  hdrs[1].key = (char *)(size_t) "Accept";
+  hdrs[1].value = (char *)(size_t) "application/json";
   req.headers.headers = hdrs;
   req.headers.count = 2u;
   req.headers.capacity = 4u;
@@ -2077,7 +2090,9 @@ cfc_room_sync_refresh_oauth2(cfc_room_sync_t *sync) {
   now = (int64_t)0;
   rc = cfc_room_sync_now(sync, &now);
   if (rc != CFC_OK) {
-    return cfc_room_oauth2_fields_destroy(&parsed, rc);
+    cfc_error_e clean_rc;
+    clean_rc = cfc_room_oauth2_fields_destroy(&parsed, rc);
+    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
   }
   parsed.created_at = now;
 
@@ -2161,38 +2176,38 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_sync_send_once(
     bearer_val = (char *)bearer_raw;
     memcpy(bearer_val, "Bearer ", 7u);
     memcpy(bearer_val + 7u, sync->oauth2_token->access_token, tok_len + 1u);
-    hdrs[n_hdrs].key = (char *)(size_t)"Authorization";
+    hdrs[n_hdrs].key = (char *)(size_t) "Authorization";
     hdrs[n_hdrs].value = bearer_val;
     n_hdrs += 1u;
   }
 
-  hdrs[n_hdrs].key = (char *)(size_t)"Accept";
-  hdrs[n_hdrs].value = (char *)(size_t)"application/json";
+  hdrs[n_hdrs].key = (char *)(size_t) "Accept";
+  hdrs[n_hdrs].value = (char *)(size_t) "application/json";
   n_hdrs += 1u;
 
   if (json_body != NULL) {
-    hdrs[n_hdrs].key = (char *)(size_t)"Content-Type";
-    hdrs[n_hdrs].value = (char *)(size_t)"application/json";
+    hdrs[n_hdrs].key = (char *)(size_t) "Content-Type";
+    hdrs[n_hdrs].value = (char *)(size_t) "application/json";
     n_hdrs += 1u;
     req.body = (void *)(size_t)json_body;
     req.body_len = strlen(json_body);
   }
 
   if (if_match != NULL) {
-    hdrs[n_hdrs].key = (char *)(size_t)"If-Match";
+    hdrs[n_hdrs].key = (char *)(size_t) "If-Match";
     hdrs[n_hdrs].value = (char *)(size_t)if_match;
     n_hdrs += 1u;
   }
 
   if (if_none_match != NULL && if_none_match[0] != '\0') {
-    hdrs[n_hdrs].key = (char *)(size_t)"If-None-Match";
+    hdrs[n_hdrs].key = (char *)(size_t) "If-None-Match";
     hdrs[n_hdrs].value = (char *)(size_t)if_none_match;
     n_hdrs += 1u;
   }
 
   if (force_overwrite == CFC_TRUE) {
-    hdrs[n_hdrs].key = (char *)(size_t)"X-Force-Overwrite";
-    hdrs[n_hdrs].value = (char *)(size_t)"true";
+    hdrs[n_hdrs].key = (char *)(size_t) "X-Force-Overwrite";
+    hdrs[n_hdrs].value = (char *)(size_t) "true";
     n_hdrs += 1u;
   }
 
@@ -2481,6 +2496,28 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_sync_decide_conflict(
 }
 
 /**
+ * @brief Writes a failed-attempt row into `_cfc_room_sync_outbox` with
+ * `retries` while preserving `push_err`.
+ * @param sync Non-NULL sync engine handle.
+ * @param item Non-NULL outbox work item.
+ * @param next_state Target state (`item->sync_state` or `CFC_SYNC_CONFLICT`).
+ * @param retries Retry counter to persist.
+ * @param err_msg Human-readable error message.
+ * @param push_err Primary push error to preserve.
+ * @return Earliest error encountered, or `push_err`.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_room_sync_record_fail_row_destroy(
+    cfc_room_sync_t *sync, const cfc_room_outbox_work_item_t *item,
+    cfc_room_sync_state_e next_state, int32_t retries, const char *err_msg,
+    cfc_error_e push_err) {
+  return cfc_room_err_acc_destroy(
+      cfc_room_sync_write_outbox_row(sync, item->pk_text, next_state,
+                                     item->local_updated_at, item->base_etag,
+                                     retries, err_msg),
+      push_err);
+}
+
+/**
  * @brief Records a failed push attempt on `item->pk_text` in
  * `_cfc_room_sync_outbox` while preserving `push_err`.
  * @param sync Non-NULL sync engine handle.
@@ -2502,18 +2539,14 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_sync_fail_outbox_destroy(
   retries = 1;
   rc = cfc_room_sync_get_outbox_entry(sync, item->pk_text, &cur);
   if (rc != CFC_OK) {
-    return cfc_room_err_acc_destroy(
-        cfc_room_sync_write_outbox_row(sync, item->pk_text, next_state,
-                                       item->local_updated_at, item->base_etag,
-                                       retries, err_msg),
-        (cfc_error_e)((int)push_err + ((int)rc * 0)));
+    cfc_error_e clean_rc;
+    clean_rc = cfc_room_sync_record_fail_row_destroy(
+        sync, item, next_state, retries, err_msg, push_err);
+    return (cfc_error_e)((int)clean_rc + ((int)rc * 0));
   }
   retries = cur.retry_count + 1;
-  return cfc_room_err_acc_destroy(
-      cfc_room_sync_write_outbox_row(sync, item->pk_text, next_state,
-                                     item->local_updated_at, item->base_etag,
-                                     retries, err_msg),
-      push_err);
+  return cfc_room_sync_record_fail_row_destroy(sync, item, next_state, retries,
+                                               err_msg, push_err);
 }
 
 /**
@@ -3007,9 +3040,11 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_sync_collect_outbox(
                              new_cap * sizeof(cfc_room_outbox_work_item_t),
                              &arr_raw);
       if (rc != CFC_OK) {
-        return cfc_room_stmt_fin_destroy(
+        cfc_error_e clean_rc;
+        clean_rc = cfc_room_stmt_fin_destroy(
             orm_db, q,
             cfc_room_work_items_destroy(sync->alloc, &items, count, rc));
+        return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
       }
       items = (cfc_room_outbox_work_item_t *)arr_raw;
       cap = new_cap;
@@ -3062,9 +3097,11 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_sync_collect_outbox(
 
     rc = cfc_strdup(sync->alloc, pk_col, &items[count].pk_text);
     if (rc != CFC_OK) {
-      return cfc_room_stmt_fin_destroy(
+      cfc_error_e clean_rc;
+      clean_rc = cfc_room_stmt_fin_destroy(
           orm_db, q,
           cfc_room_work_items_destroy(sync->alloc, &items, count, rc));
+      return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
     }
     items[count].sync_state = (cfc_room_sync_state_e)st_i32;
     items[count].local_updated_at = ts_i64;
@@ -3073,9 +3110,11 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_sync_collect_outbox(
     rc = cfc_room_sync_opt_strdup(sync->alloc, etag_col,
                                   &items[count - 1u].base_etag);
     if (rc != CFC_OK) {
-      return cfc_room_stmt_fin_destroy(
+      cfc_error_e clean_rc;
+      clean_rc = cfc_room_stmt_fin_destroy(
           orm_db, q,
           cfc_room_work_items_destroy(sync->alloc, &items, count, rc));
+      return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
     }
   }
 

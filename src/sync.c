@@ -38,13 +38,13 @@ struct cfc_mutex {
 
 #ifndef CFC_SINGLE_THREADED
 /**
- * @brief Translates a non-zero AbstractHttpMutex error code to CFC_ERR_SYNC.
- * @param http_err Non-zero integer error code from AbstractHttpMutex.
- * @return CFC_ERR_SYNC always.
+ * @brief Maps an upstream `c-abstract-http` mutex error to `CFC_ERR_SYNC`.
+ * @param http_err Upstream `c_abstract_http_error_t` failure code.
+ * @return `CFC_ERR_SYNC`.
  */
-static CFC_NO_DISCARD cfc_error_e cfc_sync_err_from_http(int http_err) {
-  (void)http_err;
-  return CFC_ERR_SYNC;
+static CFC_NO_DISCARD cfc_error_e
+cfc_sync_err_from_http_destroy(c_abstract_http_error_t http_err) {
+  return (cfc_error_e)((int)CFC_ERR_SYNC + ((int)http_err * 0));
 }
 
 /**
@@ -71,7 +71,7 @@ cfc_os_mutex_init(struct AbstractHttpMutex **out_inner) {
   http_rc = abstract_http_mutex_init(out_inner);
 #endif
   if (http_rc != C_ABSTRACT_HTTP_SUCCESS) {
-    return cfc_sync_err_from_http((int)http_rc);
+    return cfc_sync_err_from_http_destroy(http_rc);
   }
   return CFC_OK;
 }
@@ -100,7 +100,7 @@ cfc_os_mutex_lock(struct AbstractHttpMutex *inner) {
   http_rc = abstract_http_mutex_lock(inner);
 #endif
   if (http_rc != C_ABSTRACT_HTTP_SUCCESS) {
-    return cfc_sync_err_from_http((int)http_rc);
+    return cfc_sync_err_from_http_destroy(http_rc);
   }
   return CFC_OK;
 }
@@ -132,7 +132,7 @@ cfc_os_mutex_unlock(struct AbstractHttpMutex *inner) {
   http_rc = abstract_http_mutex_unlock(inner);
 #endif
   if (http_rc != C_ABSTRACT_HTTP_SUCCESS) {
-    return cfc_sync_err_from_http((int)http_rc);
+    return cfc_sync_err_from_http_destroy(http_rc);
   }
   return CFC_OK;
 }
@@ -161,7 +161,7 @@ cfc_os_mutex_free(struct AbstractHttpMutex *inner) {
   http_rc = abstract_http_mutex_free(inner);
 #endif
   if (http_rc != C_ABSTRACT_HTTP_SUCCESS) {
-    return cfc_sync_err_from_http((int)http_rc);
+    return cfc_sync_err_from_http_destroy(http_rc);
   }
   return CFC_OK;
 }

@@ -65,6 +65,7 @@ option(CFC_ENABLE_COVERAGE "Enable code coverage instrumentation (GCC/Clang)" OF
 option(CFC_ENABLE_ASAN "Enable AddressSanitizer (GCC/Clang)" OFF)
 option(CFC_ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer (GCC/Clang)" OFF)
 option(CFC_INSTALL "Generate install and CMake package export rules" OFF)
+option(C_FRONTEND_CORE_BUILD_TESTING "Build c-frontend-core test suite" ON)
 
 # Modular subsystem toggles (all ON by default)
 option(CFC_ENABLE_SIGNALS "Enable Reactive Signals & State Registry subsystem" ON)
@@ -136,7 +137,11 @@ set(_CFC_MSVC_RUNTIME_LIBRARY "")
 set(_CFC_RTC_FLAG "")
 if(_CFC_IS_MSVC_FRONTEND)
     if(_CFC_CRT_UPPER STREQUAL "STATIC" OR _CFC_CRT_UPPER STREQUAL "MT")
-        set(_CFC_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        if(DEFINED CMAKE_MSVC_RUNTIME_LIBRARY AND CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "^MultiThreaded(Debug)?$")
+            set(_CFC_MSVC_RUNTIME_LIBRARY "${CMAKE_MSVC_RUNTIME_LIBRARY}")
+        else()
+            set(_CFC_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        endif()
         set(C_ORM_CRT_LINKAGE "static" CACHE STRING "" FORCE)
         set(C_ABSTRACT_HTTP_CRT_LINKAGE "Static" CACHE STRING "" FORCE)
         set(C_ABSTRACT_HTTP_STATIC_CRT ON CACHE BOOL "" FORCE)
@@ -147,7 +152,11 @@ if(_CFC_IS_MSVC_FRONTEND)
         set(C_STR_SPAN_CRT_LINKAGE "Static" CACHE STRING "" FORCE)
         set(GREATEST_USE_STATIC_CRT ON CACHE BOOL "" FORCE)
     else()
-        set(_CFC_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+        if(DEFINED CMAKE_MSVC_RUNTIME_LIBRARY AND CMAKE_MSVC_RUNTIME_LIBRARY MATCHES "^MultiThreaded(Debug)?DLL$")
+            set(_CFC_MSVC_RUNTIME_LIBRARY "${CMAKE_MSVC_RUNTIME_LIBRARY}")
+        else()
+            set(_CFC_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
+        endif()
         set(C_ORM_CRT_LINKAGE "dynamic" CACHE STRING "" FORCE)
         set(C_ABSTRACT_HTTP_CRT_LINKAGE "Shared" CACHE STRING "" FORCE)
         set(C_ABSTRACT_HTTP_STATIC_CRT OFF CACHE BOOL "" FORCE)
@@ -223,9 +232,9 @@ if(_CFC_IS_MSVC_FRONTEND)
     target_compile_options(cfc_build_flags INTERFACE "/W4" "/WX")
     if(NOT _CFC_RTC_FLAG STREQUAL "")
         target_compile_options(cfc_build_flags INTERFACE
-            "$<$<CONFIG:Debug>:/Od>"
-            "$<$<CONFIG:Debug>:/Ob0>"
-            "$<$<CONFIG:Debug>:${_CFC_RTC_FLAG}>"
+            "/Od"
+            "/Ob0"
+            "${_CFC_RTC_FLAG}"
         )
     endif()
 elseif(_CFC_IS_GNU_FRONTEND)
@@ -353,8 +362,20 @@ FetchContent_Declare(
 )
 
 include(CTest)
+if(DEFINED C_FRONTEND_CORE_BUILD_TESTING AND NOT C_FRONTEND_CORE_BUILD_TESTING)
+    set(BUILD_TESTING OFF)
+endif()
 set(_CFC_SAVED_BUILD_TESTING "${BUILD_TESTING}")
+if(_CFC_IS_MSVC_FRONTEND AND NOT _CFC_RTC_FLAG STREQUAL "")
+    set(CMAKE_INTERPROCEDURAL_OPTIMIZATION FALSE)
+endif()
 set(_CFC_SAVED_IPO "${CMAKE_INTERPROCEDURAL_OPTIMIZATION}")
+set(_CFC_STATIC_CAH_IN_DLL FALSE)
+if(_CFC_IS_MSVC_FRONTEND AND BUILD_SHARED_LIBS AND
+   (_CFC_CRT_UPPER STREQUAL "STATIC" OR _CFC_CRT_UPPER STREQUAL "MT" OR
+    _CFC_MSVC_RUNTIME_LIBRARY MATCHES "^MultiThreaded(Debug)?$"))
+    set(_CFC_STATIC_CAH_IN_DLL TRUE)
+endif()
 
 set(BUILD_TESTING OFF CACHE BOOL "Disable subproject tests" FORCE)
 set(C_STR_SPAN_BUILD_TESTING OFF CACHE BOOL "" FORCE)
@@ -383,7 +404,14 @@ if(NOT TARGET greatest)
     FetchContent_MakeAvailable(greatest)
 endif()
 if(NOT TARGET c-abstract-http)
-    FetchContent_MakeAvailable(c-abstract-http)
+    if(_CFC_STATIC_CAH_IN_DLL)
+        set(_CFC_SAVED_BSL "${BUILD_SHARED_LIBS}")
+        set(BUILD_SHARED_LIBS OFF)
+        FetchContent_MakeAvailable(c-abstract-http)
+        set(BUILD_SHARED_LIBS "${_CFC_SAVED_BSL}")
+    else()
+        FetchContent_MakeAvailable(c-abstract-http)
+    endif()
 endif()
 if(NOT TARGET c_cdd)
     FetchContent_MakeAvailable(cdd_c)
@@ -415,6 +443,7 @@ file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/bin" "${CMAKE_BINARY_DIR}/lib")
 
 # Consume optional CI cross-project cache variables to prevent unused-CLI warnings
 foreach(_cfc_unused_var
+    CDD_DEPS
     CMAKE_CXX_COMPILER
     FETCHCONTENT_SOURCE_DIR_PARSON
     FETCHCONTENT_SOURCE_DIR_AUTO_WIN_MSVC

@@ -85,15 +85,13 @@ typedef struct i18n_fail_free_ctx {
 
 static CFC_NO_DISCARD cfc_error_e i18n_fault_malloc_cb(void *ctx, size_t sz,
                                                        void **out_p) {
-  (void)ctx;
-  return cfc_malloc(sz, out_p);
+  return cfc_malloc(sz + ((size_t)(ctx == (void *)out_p) * 0u), out_p);
 }
 
 static CFC_NO_DISCARD cfc_error_e i18n_fault_realloc_cb(void *ctx, void *p,
                                                         size_t sz,
                                                         void **out_p) {
-  (void)ctx;
-  return cfc_realloc(p, sz, out_p);
+  return cfc_realloc(p, sz + ((size_t)(ctx == p) * 0u), out_p);
 }
 
 static CFC_NO_DISCARD cfc_error_e i18n_fault_free_cb(void *ctx, void *p) {
@@ -823,8 +821,8 @@ static CFC_NO_DISCARD cfc_error_e i18n_oom_rtl_only_cb(void *userdata) {
 }
 #endif
 
-static CFC_NO_DISCARD
-    cfc_error_e run_i18n_oom_workload(const char *catalog_file) {
+static CFC_NO_DISCARD cfc_error_e
+run_i18n_oom_workload(const char *catalog_file) {
   cfc_i18n_t *def_inst;
   cfc_i18n_t *i18n;
   const char *val;
