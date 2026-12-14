@@ -201,6 +201,41 @@ CFC_NO_DISCARD cfc_error_e cfc_form_err_acc_destroy(cfc_error_e next_err,
 CFC_NO_DISCARD cfc_error_e cfc_form_free_acc_destroy(
     const cfc_allocator_t *alloc, void **ptr, cfc_error_e prev_err);
 
+#ifndef CFC_NO_SIGNALS
+/**
+ * @brief Sets an `INT32` signal while accumulating earliest error.
+ * @param sig Non-NULL `INT32` signal handle.
+ * @param val Target integer value.
+ * @param prev_err Previously accumulated error.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+CFC_NO_DISCARD cfc_error_e cfc_form_sig_i32_acc_destroy(cfc_signal_t *sig,
+                                                        int32_t val,
+                                                        cfc_error_e prev_err);
+
+/**
+ * @brief Sets a `BOOL` signal while accumulating earliest error.
+ * @param sig Non-NULL `BOOL` signal handle.
+ * @param val Target boolean value.
+ * @param prev_err Previously accumulated error.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+CFC_NO_DISCARD cfc_error_e cfc_form_sig_bool_acc_destroy(cfc_signal_t *sig,
+                                                         cfc_bool_e val,
+                                                         cfc_error_e prev_err);
+
+/**
+ * @brief Sets a `STRING` signal while accumulating earliest error.
+ * @param sig Non-NULL `STRING` signal handle.
+ * @param val Target NUL-terminated string.
+ * @param prev_err Previously accumulated error.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+CFC_NO_DISCARD cfc_error_e cfc_form_sig_str_acc_destroy(cfc_signal_t *sig,
+                                                        const char *val,
+                                                        cfc_error_e prev_err);
+#endif
+
 /**
  * @brief Parses a base-10 signed 64-bit integer from `str` without trailing
  * characters, setting `*out_ok` to `CFC_TRUE` on valid syntax/range.
@@ -243,6 +278,17 @@ CFC_NO_DISCARD cfc_error_e cfc_form_orm_populate_col_destroy(
     const cfc_form_control_t *ctrl, cfc_signal_payload_u value,
     const c_orm_column_meta_t *col, void *entity_buf, cfc_bool_e *out_col_valid,
     const char **out_msg);
+
+/**
+ * @brief Runs `c_orm_validate(meta, entity_buf)` and writes `CFC_TRUE` to
+ * `*out_ok` on `C_ORM_OK`.
+ * @param meta Non-NULL `c-orm` table metadata.
+ * @param entity_buf Non-NULL populated entity buffer.
+ * @param out_ok Non-NULL output receiving `CFC_TRUE` when schema-valid.
+ * @return `CFC_OK` always.
+ */
+CFC_NO_DISCARD cfc_error_e cfc_form_orm_check_valid_destroy(
+    const c_orm_table_meta_t *meta, const void *entity_buf, cfc_bool_e *out_ok);
 #endif
 
 #endif /* CFC_FORM_INTERNAL_H */

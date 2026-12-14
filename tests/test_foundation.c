@@ -427,14 +427,15 @@ TEST test_memory_allocator_and_oom(void) {
   rc = cfc_malloc(16, &p2);
   ASSERT_EQ(CFC_ERR_NOMEM, rc);
 
-  /* Realloc mock countdown: allow 1 realloc, fail 2nd */
+  /* Realloc mock countdown: allow 1 realloc, fail 2nd (including &p1 alias) */
   rc = cfc_mock_alloc_set(1, 1);
   ASSERT_EQ(CFC_OK, rc);
   rc = cfc_realloc(p1, 32, &p2);
   ASSERT_EQ(CFC_OK, rc);
   p1 = p2;
-  rc = cfc_realloc(p1, 64, &p2);
+  rc = cfc_realloc(p1, 64, &p1);
   ASSERT_EQ(CFC_ERR_NOMEM, rc);
+  ASSERT(p1 != NULL);
 
   rc = cfc_mock_alloc_reset();
   ASSERT_EQ(CFC_OK, rc);
@@ -502,7 +503,8 @@ TEST test_arena_lifecycle_and_branches(void) {
   rc = cfc_mock_alloc_reset();
   ASSERT_EQ(CFC_OK, rc);
 
-  /* Cleanup free failures during cfc_arena_create */
+  /* Cleanup free failures during cfc_arena_create preserve CFC_ERR_NOMEM and
+   * still free all preceding allocations */
   memset(&ctx, 0, sizeof(ctx));
   ctx.fail_malloc_at = 2;
   ctx.fail_free_at = 1;
@@ -511,19 +513,22 @@ TEST test_arena_lifecycle_and_branches(void) {
   custom_backing.realloc_fn = test_custom_realloc_cb;
   custom_backing.free_fn = test_custom_free_cb;
   rc = cfc_arena_create(&custom_backing, 32, &arena);
-  ASSERT_EQ(CFC_ERR_IO, rc);
+  ASSERT_EQ(CFC_ERR_NOMEM, rc);
+  ASSERT_EQ(1, ctx.free_calls);
 
   memset(&ctx, 0, sizeof(ctx));
   ctx.fail_malloc_at = 3;
   ctx.fail_free_at = 1;
   rc = cfc_arena_create(&custom_backing, 32, &arena);
-  ASSERT_EQ(CFC_ERR_IO, rc);
+  ASSERT_EQ(CFC_ERR_NOMEM, rc);
+  ASSERT_EQ(2, ctx.free_calls);
 
   memset(&ctx, 0, sizeof(ctx));
   ctx.fail_malloc_at = 3;
   ctx.fail_free_at = 2;
   rc = cfc_arena_create(&custom_backing, 32, &arena);
-  ASSERT_EQ(CFC_ERR_IO, rc);
+  ASSERT_EQ(CFC_ERR_NOMEM, rc);
+  ASSERT_EQ(2, ctx.free_calls);
 
   /* Misaligned backing allocator forces non-zero initial block padding */
   memset(&ctx, 0, sizeof(ctx));
@@ -701,13 +706,10 @@ TEST test_arena_lifecycle_and_branches(void) {
     } else {
       rc = cfc_arena_destroy(&arena);
       ASSERT_EQ(CFC_ERR_IO, rc);
-      /* Retry destroy via public API once fault is cleared (except i==3 where
-       * test_custom_free_cb already freed the arena struct itself). */
+      ASSERT(arena == NULL);
       ctx.fail_free_at = 0;
-      if (i < 3) {
-        rc = cfc_arena_destroy(&arena);
-        ASSERT_EQ(CFC_OK, rc);
-      }
+      rc = cfc_arena_destroy(&arena);
+      ASSERT_EQ(CFC_OK, rc);
     }
   }
   PASS();
@@ -948,7 +950,8 @@ TEST test_sync_and_dispatcher(void) {
   rc = cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_INIT, 0);
   ASSERT_EQ(CFC_OK, rc);
   rc = cfc_mutex_create(CFC_SYNC_MULTI_THREADED, &custom_alloc, &mtx2);
-  ASSERT_EQ(CFC_ERR_IO, rc);
+  ASSERT_EQ(CFC_ERR_SYNC, rc);
+  ASSERT_EQ(1, ctx.free_calls);
 
   /* Lock countdown (1 succeeds, 2nd fails) */
   rc = cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_LOCK, 1);

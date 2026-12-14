@@ -214,21 +214,16 @@ static CFC_NO_DISCARD cfc_error_e cfc_fc_apply_status_and_error(
   ctrl->status = new_status;
 
 #ifndef CFC_NO_SIGNALS
-  rc = cfc_signal_string_set(ctrl->error_signal,
-                             (ctrl->error_msg != NULL) ? ctrl->error_msg : "");
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  rc = cfc_signal_int32_set(ctrl->status_signal, (int32_t)new_status);
-  if (rc != CFC_OK) {
-    return rc;
-  }
+  rc = cfc_form_sig_str_acc_destroy(
+      ctrl->error_signal, (ctrl->error_msg != NULL) ? ctrl->error_msg : "", rc);
+  rc = cfc_form_sig_i32_acc_destroy(ctrl->status_signal, (int32_t)new_status,
+                                    rc);
 #endif
 
   if (ctrl->parent_cb != NULL && prev_status != new_status) {
-    return ctrl->parent_cb(ctrl->parent_ctx);
+    return cfc_form_err_acc_destroy(ctrl->parent_cb(ctrl->parent_ctx), rc);
   }
-  return CFC_OK;
+  return rc;
 }
 
 /**
@@ -319,6 +314,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_fc_async_ui_task_cb(void *task_arg) {
   uint64_t tid;
   cfc_bool_e valid;
   const char *err_str;
+  cfc_allocator_t local_alloc;
   const cfc_allocator_t *alloc;
   void *err_raw;
   void *task_raw;
@@ -329,36 +325,63 @@ static CFC_NO_DISCARD cfc_error_e cfc_fc_async_ui_task_cb(void *task_arg) {
   tid = task->ticket_id;
   valid = task->is_valid;
   err_str = task->error_msg;
-  alloc = ctrl->alloc;
+  alloc = NULL;
+  if (ctrl->alloc != NULL) {
+    local_alloc = ctrl->custom_alloc;
+    alloc = &local_alloc;
+  }
   err_raw = (void *)task->error_msg;
   task_raw = (void *)task;
 
   rc = cfc_fc_finish_async_direct(ctrl, tid, valid, err_str);
   if (rc != CFC_OK) {
-    return cfc_form_free_acc_destroy(
-        alloc, &task_raw, cfc_form_free_acc_destroy(alloc, &err_raw, rc));
+    goto cleanup;
   }
+
+cleanup:
   return cfc_form_free_acc_destroy(
-      alloc, &task_raw, cfc_form_free_acc_destroy(alloc, &err_raw, CFC_OK));
+      alloc, &task_raw, cfc_form_free_acc_destroy(alloc, &err_raw, rc));
 }
 
-CFC_NO_DISCARD cfc_error_e cfc_form_control_validate(
-    cfc_form_control_t *ctrl, cfc_form_status_e *out_status) {
+/**
+ * @brief Invalidates `active_ticket` and restores `prev_st` when
+ * `async_validator_fn` fails on launch, preserving `prev_err`.
+ * @param ctrl Non-NULL form control handle.
+ * @param prev_st Status prior to transitioning into `CFC_FORM_PENDING`.
+ * @param prev_err Error returned by `async_validator_fn`.
+ * @return `prev_err`.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_fc_rollback_pending_destroy(
+    cfc_form_control_t *ctrl, cfc_form_status_e prev_st, cfc_error_e prev_err) {
+  ctrl->active_ticket += (uint64_t)1u;
+  return cfc_form_err_acc_destroy(
+      cfc_fc_apply_status_and_error(ctrl, prev_st, NULL), prev_err);
+}
+
+/**
+ * @brief Executes synchronous and asynchronous validation on `ctrl`.
+ * @param ctrl Non-NULL form control handle.
+ * @param ignore_disabled Evaluate validators even when `ctrl->status ==
+ * CFC_FORM_DISABLED` (used by `cfc_form_control_enable` so `prev_status ==
+ * CFC_FORM_DISABLED` cascades `parent_cb` on status commit).
+ * @param out_status Optional output receiving resulting status.
+ * @return `CFC_OK` on success, or percolated validator/signal error.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_fc_run_validation(cfc_form_control_t *ctrl, cfc_bool_e ignore_disabled,
+                      cfc_form_status_e *out_status) {
   size_t i;
   cfc_bool_e is_valid;
   const char *err_msg;
   const char *eff_err;
+  cfc_form_status_e prev_st;
   uint64_t ticket;
   cfc_error_e rc;
-
-  if (ctrl == NULL) {
-    return CFC_ERR_INVAL;
-  }
 
   ctrl->debounce_pending = CFC_FALSE;
   ctrl->debounce_remaining_ms = 0u;
 
-  if (ctrl->status == CFC_FORM_DISABLED) {
+  if (ignore_disabled == CFC_FALSE && ctrl->status == CFC_FORM_DISABLED) {
     if (out_status != NULL) {
       *out_status = CFC_FORM_DISABLED;
     }
@@ -392,6 +415,7 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_validate(
   }
 
   if (ctrl->async_validator_fn != NULL) {
+    prev_st = ctrl->status;
     ticket = ctrl->active_ticket;
     rc = cfc_fc_apply_status_and_error(ctrl, CFC_FORM_PENDING, NULL);
     if (rc != CFC_OK) {
@@ -400,7 +424,7 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_validate(
     rc = ctrl->async_validator_fn(ctrl, ctrl->current_value, ticket,
                                   ctrl->async_userdata);
     if (rc != CFC_OK) {
-      return rc;
+      return cfc_fc_rollback_pending_destroy(ctrl, prev_st, rc);
     }
     if (out_status != NULL) {
       *out_status = ctrl->status;
@@ -418,6 +442,14 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_validate(
   return CFC_OK;
 }
 
+CFC_NO_DISCARD cfc_error_e cfc_form_control_validate(
+    cfc_form_control_t *ctrl, cfc_form_status_e *out_status) {
+  if (ctrl == NULL) {
+    return CFC_ERR_INVAL;
+  }
+  return cfc_fc_run_validation(ctrl, CFC_FALSE, out_status);
+}
+
 CFC_NO_DISCARD cfc_error_e cfc_form_control_complete_async_validation(
     cfc_form_control_t *ctrl, uint64_t ticket_id, cfc_bool_e is_valid,
     const char *error_msg) {
@@ -431,6 +463,7 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_complete_async_validation(
   }
   if (ctrl->ui_dispatcher.dispatch_fn != NULL) {
     raw = NULL;
+    err_raw = NULL;
     rc = cfc_alloc_calloc(ctrl->alloc, 1u, sizeof(cfc_fc_async_task_t), &raw);
     if (rc != CFC_OK) {
       return rc;
@@ -442,19 +475,20 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_complete_async_validation(
     if (error_msg != NULL && error_msg[0] != '\0') {
       rc = cfc_strdup(ctrl->alloc, error_msg, &task->error_msg);
       if (rc != CFC_OK) {
-        return cfc_form_free_acc_destroy(ctrl->alloc, &raw, rc);
+        goto cleanup;
       }
+      err_raw = (void *)task->error_msg;
     }
     rc = ctrl->ui_dispatcher.dispatch_fn(cfc_fc_async_ui_task_cb, task,
                                          ctrl->ui_dispatcher.ui_ctx);
     if (rc != CFC_OK) {
-      err_raw = (void *)task->error_msg;
-      task->error_msg = NULL;
-      return cfc_form_free_acc_destroy(
-          ctrl->alloc, &raw,
-          cfc_form_free_acc_destroy(ctrl->alloc, &err_raw, rc));
+      goto cleanup;
     }
     return CFC_OK;
+
+  cleanup:
+    rc = cfc_form_free_acc_destroy(ctrl->alloc, &err_raw, rc);
+    return cfc_form_free_acc_destroy(ctrl->alloc, &raw, rc);
   }
 
   return cfc_fc_finish_async_direct(ctrl, ticket_id, is_valid, error_msg);
@@ -480,11 +514,12 @@ cfc_fc_cva_write_guarded(cfc_form_control_t *ctrl) {
   ctrl->in_cva_update = CFC_TRUE;
   rc = ctrl->cva.write_value_fn(ctrl->cva.widget, ctrl->current_value);
   if (rc != CFC_OK) {
-    ctrl->in_cva_update = CFC_FALSE;
-    return rc;
+    goto cleanup;
   }
+
+cleanup:
   ctrl->in_cva_update = CFC_FALSE;
-  return CFC_OK;
+  return rc;
 }
 
 /**
@@ -518,10 +553,14 @@ static CFC_NO_DISCARD cfc_error_e cfc_fc_update_value_internal(
     }
     old_val = ctrl->current_value;
     ctrl->current_value = cloned;
+    ctrl->active_ticket += (uint64_t)1u;
+    ctrl->debounce_pending = CFC_FALSE;
+    ctrl->debounce_remaining_ms = 0u;
 
     release_old = CFC_TRUE;
     if (ctrl->value_type == CFC_SIGNAL_TYPE_POINTER &&
-        old_val.ptr_val == ctrl->initial_value.ptr_val) {
+        (old_val.ptr_val == ctrl->initial_value.ptr_val ||
+         old_val.ptr_val == ctrl->current_value.ptr_val)) {
       release_old = CFC_FALSE;
     }
     if (release_old == CFC_TRUE) {
@@ -582,11 +621,12 @@ cfc_fc_cva_on_change_cb(cfc_signal_payload_u new_value, void *userdata) {
   ctrl->in_cva_update = CFC_TRUE;
   rc = cfc_fc_update_value_internal(ctrl, new_value, CFC_TRUE);
   if (rc != CFC_OK) {
-    ctrl->in_cva_update = CFC_FALSE;
-    return rc;
+    goto cleanup;
   }
+
+cleanup:
   ctrl->in_cva_update = CFC_FALSE;
-  return CFC_OK;
+  return rc;
 }
 
 /**
@@ -672,6 +712,7 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_create(
     cfc_signal_payload_u initial_value, cfc_signal_type_e value_type,
     const cfc_form_control_config_t *config, cfc_form_control_t **out_ctrl) {
   const cfc_allocator_t *in_alloc;
+  cfc_destructor_fn dtor_fn;
   void *raw;
   cfc_form_control_t *ctrl;
   cfc_error_e rc;
@@ -709,9 +750,10 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_create(
     ctrl->alloc = &ctrl->custom_alloc;
   }
   ctrl->value_type = value_type;
+  dtor_fn = NULL;
   if (config != NULL) {
     ctrl->equality_fn = config->equality_fn;
-    ctrl->destructor_fn = config->destructor_fn;
+    dtor_fn = config->destructor_fn;
     ctrl->ui_dispatcher = config->ui_dispatcher;
     ctrl->debounce_ms = config->debounce_ms;
   }
@@ -720,12 +762,12 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_create(
   rc = cfc_fc_clone_val(ctrl->alloc, value_type, initial_value,
                         &ctrl->initial_value);
   if (rc != CFC_OK) {
-    return cfc_fc_create_rollback_destroy(&ctrl, rc);
+    goto cleanup;
   }
   rc = cfc_fc_clone_val(ctrl->alloc, value_type, initial_value,
                         &ctrl->current_value);
   if (rc != CFC_OK) {
-    return cfc_fc_create_rollback_destroy(&ctrl, rc);
+    goto cleanup;
   }
 
 #ifndef CFC_NO_SIGNALS
@@ -737,7 +779,7 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_create(
   rc = cfc_signal_create_in_graph(graph, ctrl->current_value, value_type,
                                   &sopts, &ctrl->value_signal);
   if (rc != CFC_OK) {
-    return cfc_fc_create_rollback_destroy(&ctrl, rc);
+    goto cleanup;
   }
 
   sopts.equality_fn = NULL;
@@ -746,7 +788,7 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_create(
   rc = cfc_signal_create_in_graph(graph, sval, CFC_SIGNAL_TYPE_INT32, &sopts,
                                   &ctrl->status_signal);
   if (rc != CFC_OK) {
-    return cfc_fc_create_rollback_destroy(&ctrl, rc);
+    goto cleanup;
   }
 
   memset(&sval, 0, sizeof(sval));
@@ -754,13 +796,13 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_create(
   rc = cfc_signal_create_in_graph(graph, sval, CFC_SIGNAL_TYPE_BOOL, &sopts,
                                   &ctrl->touched_signal);
   if (rc != CFC_OK) {
-    return cfc_fc_create_rollback_destroy(&ctrl, rc);
+    goto cleanup;
   }
 
   rc = cfc_signal_create_in_graph(graph, sval, CFC_SIGNAL_TYPE_BOOL, &sopts,
                                   &ctrl->dirty_signal);
   if (rc != CFC_OK) {
-    return cfc_fc_create_rollback_destroy(&ctrl, rc);
+    goto cleanup;
   }
 
   memset(&sval, 0, sizeof(sval));
@@ -768,12 +810,16 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_create(
   rc = cfc_signal_create_in_graph(graph, sval, CFC_SIGNAL_TYPE_STRING, &sopts,
                                   &ctrl->error_signal);
   if (rc != CFC_OK) {
-    return cfc_fc_create_rollback_destroy(&ctrl, rc);
+    goto cleanup;
   }
 #endif
 
+  ctrl->destructor_fn = dtor_fn;
   *out_ctrl = ctrl;
   return CFC_OK;
+
+cleanup:
+  return cfc_fc_create_rollback_destroy(&ctrl, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_form_control_destroy(cfc_form_control_t **ctrl) {
@@ -875,15 +921,15 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_reset(cfc_form_control_t *ctrl) {
     return CFC_ERR_INVAL;
   }
 
-  ctrl->active_ticket += (uint64_t)1u;
-  ctrl->debounce_pending = CFC_FALSE;
-  ctrl->debounce_remaining_ms = 0u;
-
   rc = cfc_fc_clone_val(ctrl->alloc, ctrl->value_type, ctrl->initial_value,
                         &cloned);
   if (rc != CFC_OK) {
     return rc;
   }
+  ctrl->active_ticket += (uint64_t)1u;
+  ctrl->debounce_pending = CFC_FALSE;
+  ctrl->debounce_remaining_ms = 0u;
+
   old_val = ctrl->current_value;
   ctrl->current_value = cloned;
 
@@ -946,16 +992,15 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_disable(cfc_form_control_t *ctrl) {
   if (ctrl == NULL) {
     return CFC_ERR_INVAL;
   }
-  ctrl->active_ticket += (uint64_t)1u;
-  ctrl->debounce_pending = CFC_FALSE;
-  ctrl->debounce_remaining_ms = 0u;
-
   if (ctrl->has_cva == CFC_TRUE && ctrl->cva.set_disabled_state_fn != NULL) {
     rc = ctrl->cva.set_disabled_state_fn(ctrl->cva.widget, CFC_TRUE);
     if (rc != CFC_OK) {
       return rc;
     }
   }
+  ctrl->active_ticket += (uint64_t)1u;
+  ctrl->debounce_pending = CFC_FALSE;
+  ctrl->debounce_remaining_ms = 0u;
   return cfc_fc_apply_status_and_error(ctrl, CFC_FORM_DISABLED, NULL);
 }
 
@@ -971,10 +1016,7 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_enable(cfc_form_control_t *ctrl) {
       return rc;
     }
   }
-  if (ctrl->status == CFC_FORM_DISABLED) {
-    ctrl->status = CFC_FORM_VALID;
-  }
-  return cfc_form_control_validate(ctrl, NULL);
+  return cfc_fc_run_validation(ctrl, CFC_TRUE, NULL);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_form_control_set_error(cfc_form_control_t *ctrl,
@@ -1057,7 +1099,12 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_add_validator(
   ctrl->validators[ctrl->validator_count].userdata = userdata;
   ctrl->validator_count += 1u;
 
-  return cfc_form_control_validate(ctrl, NULL);
+  rc = cfc_form_control_validate(ctrl, NULL);
+  if (rc != CFC_OK) {
+    ctrl->validator_count -= 1u;
+    return rc;
+  }
+  return CFC_OK;
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_form_control_set_async_validator(
@@ -1110,6 +1157,7 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_tick(cfc_form_control_t *ctrl,
 
 CFC_NO_DISCARD cfc_error_e cfc_form_control_bind_cva(cfc_form_control_t *ctrl,
                                                      const cfc_cva_t *cva) {
+  cfc_bool_e change_reg;
   cfc_error_e rc;
 
   if (ctrl == NULL) {
@@ -1127,12 +1175,13 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_bind_cva(cfc_form_control_t *ctrl,
     return CFC_OK;
   }
 
+  change_reg = CFC_FALSE;
   ctrl->cva = *cva;
   ctrl->has_cva = CFC_TRUE;
 
   rc = cfc_fc_cva_write_guarded(ctrl);
   if (rc != CFC_OK) {
-    return cfc_fc_unbind_cva_destroy(ctrl, rc);
+    goto cleanup;
   }
 
   if (ctrl->cva.set_disabled_state_fn != NULL) {
@@ -1140,24 +1189,33 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_bind_cva(cfc_form_control_t *ctrl,
         ctrl->cva.widget,
         (ctrl->status == CFC_FORM_DISABLED) ? CFC_TRUE : CFC_FALSE);
     if (rc != CFC_OK) {
-      return cfc_fc_unbind_cva_destroy(ctrl, rc);
+      goto cleanup;
     }
   }
   if (ctrl->cva.register_on_change_fn != NULL) {
     rc = ctrl->cva.register_on_change_fn(ctrl->cva.widget,
                                          cfc_fc_cva_on_change_cb, ctrl);
     if (rc != CFC_OK) {
-      return cfc_fc_unbind_cva_destroy(ctrl, rc);
+      goto cleanup;
     }
+    change_reg = CFC_TRUE;
   }
   if (ctrl->cva.register_on_touched_fn != NULL) {
     rc = ctrl->cva.register_on_touched_fn(ctrl->cva.widget,
                                           cfc_fc_cva_on_touched_cb, ctrl);
     if (rc != CFC_OK) {
-      return cfc_fc_unbind_cva_destroy(ctrl, rc);
+      goto cleanup;
     }
   }
   return CFC_OK;
+
+cleanup:
+  if (change_reg == CFC_TRUE) {
+    rc = cfc_fc_unreg_change_destroy(ctrl, rc);
+  }
+  memset(&ctrl->cva, 0, sizeof(ctrl->cva));
+  ctrl->has_cva = CFC_FALSE;
+  return rc;
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_form_control_get_value_signal(

@@ -10,6 +10,9 @@
 #include "c_orm_api.h"
 #include "cfc/string_safe.h"
 #include "room_internal.h"
+#ifndef CFC_NO_SIGNALS
+#include "signals_internal.h"
+#endif
 /* clang-format on */
 
 /**
@@ -164,6 +167,21 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_observed_one_cleanup_destroy(
 }
 #endif
 
+/**
+ * @brief Invokes `dao->paging_detach_fn` when registered while preserving
+ * `prev_err`.
+ * @param dao Non-NULL DAO handle.
+ * @param prev_err Previously accumulated error code.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_room_dao_paging_detach_destroy(cfc_room_dao_t *dao, cfc_error_e prev_err) {
+  if (dao->paging_detach_fn != NULL) {
+    return dao->paging_detach_fn(dao, prev_err);
+  }
+  return prev_err;
+}
+
 CFC_NO_DISCARD cfc_error_e
 cfc_room_dao_detach_from_db_destroy(cfc_room_dao_t *dao, cfc_error_e prev_err) {
   cfc_error_e err;
@@ -183,6 +201,7 @@ cfc_room_dao_detach_from_db_destroy(cfc_room_dao_t *dao, cfc_error_e prev_err) {
   dao->observed_cap = 0u;
   err = cfc_room_free_acc_destroy(dao->alloc, &arr_raw, err);
 #endif
+  err = cfc_room_dao_paging_detach_destroy(dao, err);
   if (dao->sync != NULL) {
     dao->sync->dao = NULL;
     dao->sync = NULL;
@@ -228,7 +247,7 @@ CFC_NO_DISCARD cfc_error_e cfc_room_dao_create(cfc_room_db_t *db,
 
   rc = cfc_mutex_lock(db->mutex);
   if (rc != CFC_OK) {
-    return cfc_room_free_acc_destroy(db->alloc, &raw, rc);
+    goto cleanup;
   }
   dao->next = db->dao_head;
   if (db->dao_head != NULL) {
@@ -241,11 +260,14 @@ CFC_NO_DISCARD cfc_error_e cfc_room_dao_create(cfc_room_db_t *db,
     if (db->dao_head != NULL) {
       db->dao_head->prev = NULL;
     }
-    return cfc_room_free_acc_destroy(db->alloc, &raw, rc);
+    goto cleanup;
   }
 
   *out_dao = dao;
   return CFC_OK;
+
+cleanup:
+  return cfc_room_free_acc_destroy(db->alloc, &raw, rc);
 }
 
 /**
@@ -322,7 +344,6 @@ CFC_NO_DISCARD cfc_error_e cfc_room_dao_destroy(cfc_room_dao_t **dao) {
   if (db != NULL) {
     err = cfc_room_dao_unlink_destroy(inst, db, err);
   }
-
   err = cfc_room_dao_detach_from_db_destroy(inst, err);
   self_raw = (void *)inst;
   return cfc_room_free_acc_destroy(alloc, &self_raw, err);
@@ -375,6 +396,20 @@ cfc_room_orm_optimistic_err(c_orm_error_t orm_err, cfc_error_e *scratch) {
 }
 
 /**
+ * @brief Notifies `InvalidationTracker` for `table_name` while preserving
+ * `prev_err`.
+ * @param db Non-NULL Room database handle.
+ * @param table_name Non-NULL table name.
+ * @param prev_err Previously accumulated error.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_room_notify_tbl_acc_destroy(
+    cfc_room_db_t *db, const char *table_name, cfc_error_e prev_err) {
+  return cfc_room_err_acc_destroy(
+      cfc_room_invalidation_notify_table(db, table_name), prev_err);
+}
+
+/**
  * @brief Records attached sync outbox entity mutations and notifies
  * InvalidationTracker.
  * @param dao Non-NULL DAO handle.
@@ -386,13 +421,9 @@ cfc_room_orm_optimistic_err(c_orm_error_t orm_err, cfc_error_e *scratch) {
 static CFC_NO_DISCARD cfc_error_e
 cfc_room_dao_finish_entities(cfc_room_dao_t *dao, const void *entities_array,
                              size_t count, cfc_room_sync_mut_op_e op) {
-  cfc_error_e rc;
-
-  rc = cfc_room_sync_on_dao_entities(dao, entities_array, count, op);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  return cfc_room_invalidation_notify_table(dao->db, dao->meta->name);
+  return cfc_room_notify_tbl_acc_destroy(
+      dao->db, dao->meta->name,
+      cfc_room_sync_on_dao_entities(dao, entities_array, count, op));
 }
 
 /**
@@ -404,13 +435,8 @@ cfc_room_dao_finish_entities(cfc_room_dao_t *dao, const void *entities_array,
  */
 static CFC_NO_DISCARD cfc_error_e
 cfc_room_dao_finish_pk_delete(cfc_room_dao_t *dao, const char *pk_text) {
-  cfc_error_e rc;
-
-  rc = cfc_room_sync_on_dao_pk_deleted(dao, pk_text);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  return cfc_room_invalidation_notify_table(dao->db, dao->meta->name);
+  return cfc_room_notify_tbl_acc_destroy(
+      dao->db, dao->meta->name, cfc_room_sync_on_dao_pk_deleted(dao, pk_text));
 }
 
 /**
@@ -664,23 +690,39 @@ CFC_NO_DISCARD cfc_error_e cfc_room_dao_delete_by_id_string(cfc_room_dao_t *dao,
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_dao_delete_all(cfc_room_dao_t *dao) {
+  size_t base_depth;
   cfc_error_e rc;
-  c_orm_error_t orm_rc;
-  cfc_error_e tmp;
 
   rc = cfc_room_dao_check(dao);
   if (rc != CFC_OK) {
     return rc;
   }
+  base_depth = dao->db->tx_depth;
+  if (dao->sync != NULL) {
+    rc = cfc_room_db_begin_transaction(dao->db);
+    if (rc != CFC_OK) {
+      return rc;
+    }
+  }
   rc = cfc_room_sync_on_dao_delete_all_pre(dao);
   if (rc != CFC_OK) {
-    return rc;
+    goto cleanup;
   }
-  orm_rc = c_orm_delete_all(dao->db->orm_db, dao->meta);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_room_orm_err_ex(orm_rc, &tmp);
+  rc = cfc_room_orm_acc_destroy(c_orm_delete_all(dao->db->orm_db, dao->meta),
+                                CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  if (dao->sync != NULL) {
+    rc = cfc_room_db_commit_transaction(dao->db);
+    if (rc != CFC_OK) {
+      goto cleanup;
+    }
   }
   return cfc_room_invalidation_notify_table(dao->db, dao->meta->name);
+
+cleanup:
+  return cfc_room_tx_rollback_acc_destroy(dao->db, base_depth, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_dao_find_by_id_int32(cfc_room_dao_t *dao,
@@ -865,7 +907,6 @@ CFC_NO_DISCARD cfc_error_e cfc_room_dao_count(cfc_room_dao_t *dao,
   c_orm_db_t *orm_db;
   c_orm_query_t *q;
   c_orm_error_t orm_rc;
-  c_orm_error_t fin_rc;
   cfc_error_e rc;
   cfc_error_e tmp;
   int has_row;
@@ -900,31 +941,24 @@ CFC_NO_DISCARD cfc_error_e cfc_room_dao_count(cfc_room_dao_t *dao,
   has_row = 0;
   orm_rc = orm_db->vtable->step(q, &has_row);
   if (orm_rc != C_ORM_OK) {
-    fin_rc = orm_db->vtable->finalize(q);
-    if (fin_rc != C_ORM_OK) {
-      return cfc_room_orm_err_ex(fin_rc, &tmp);
-    }
-    return cfc_room_orm_err_ex(orm_rc, &tmp);
+    goto cleanup;
   }
   if (has_row != 0) {
     val = (int64_t)0;
     orm_rc = orm_db->vtable->get_int64(q, 0, &val);
     if (orm_rc != C_ORM_OK) {
-      fin_rc = orm_db->vtable->finalize(q);
-      if (fin_rc != C_ORM_OK) {
-        return cfc_room_orm_err_ex(fin_rc, &tmp);
-      }
-      return cfc_room_orm_err_ex(orm_rc, &tmp);
+      goto cleanup;
     }
     if (val > (int64_t)0) {
       *out_count = (size_t)val;
     }
   }
-  orm_rc = orm_db->vtable->finalize(q);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_room_orm_err_ex(orm_rc, &tmp);
-  }
-  return CFC_OK;
+  orm_rc = C_ORM_OK;
+
+cleanup:
+  return cfc_room_stmt_fin_acc_destroy(
+      orm_db, q,
+      (orm_rc == C_ORM_OK) ? CFC_OK : cfc_room_orm_acc_destroy(orm_rc, CFC_OK));
 }
 
 #ifndef CFC_NO_SIGNALS
@@ -945,6 +979,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_fetch_observed_payload(
   cfc_error_e rc;
 
   memset(out_payload, 0, sizeof(*out_payload));
+  raw = NULL;
   if (is_by_id == CFC_TRUE) {
     rc = cfc_calloc(1u, dao->meta->struct_size, &raw);
     if (rc != CFC_OK) {
@@ -952,15 +987,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_fetch_observed_payload(
     }
     rc = cfc_room_dao_find_by_id_int32(dao, target_id, raw);
     if (rc != CFC_OK) {
-      cfc_error_e clean_rc;
-      if (rc == CFC_ERR_NOT_FOUND) {
-        clean_rc = cfc_room_free_acc_destroy(
-            NULL, &raw, (cfc_error_e)((int)rc - (int)CFC_ERR_NOT_FOUND));
-        return (cfc_error_e)(((int)rc - (int)CFC_ERR_NOT_FOUND) +
-                             (int)clean_rc);
-      }
-      clean_rc = cfc_room_free_acc_destroy(NULL, &raw, rc);
-      return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+      goto cleanup;
     }
     out_payload->ptr_val = raw;
     return CFC_OK;
@@ -973,12 +1000,30 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_fetch_observed_payload(
   arr_box = (cfc_room_array_t *)raw;
   rc = cfc_room_dao_find_all(dao, arr_box);
   if (rc != CFC_OK) {
-    cfc_error_e clean_rc;
-    clean_rc = cfc_room_free_acc_destroy(NULL, &raw, rc);
-    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+    goto cleanup;
   }
   out_payload->ptr_val = raw;
   return CFC_OK;
+
+cleanup:
+  if (rc == CFC_ERR_NOT_FOUND) {
+    rc = CFC_OK;
+  }
+  return cfc_room_free_acc_destroy(NULL, &raw, rc);
+}
+
+/**
+ * @brief Invokes a payload destructor on early signal creation or pre-adoption
+ * refresh failure while preserving prev_err.
+ * @param dtor_fn Non-NULL payload destructor callback.
+ * @param payload Payload value to release.
+ * @param prev_err Previously accumulated error.
+ * @return prev_err if non-OK, otherwise destructor result.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_room_dtor_acc_destroy(cfc_destructor_fn dtor_fn,
+                          cfc_signal_payload_u payload, cfc_error_e prev_err) {
+  return cfc_room_err_acc_destroy(dtor_fn(payload), prev_err);
 }
 
 /**
@@ -995,6 +1040,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_observed_on_invalidate(
     void *userdata) {
   cfc_room_observed_query_t *obs;
   cfc_signal_payload_u payload;
+  cfc_bool_e adopted;
   size_t zero_off;
   cfc_error_e rc;
 
@@ -1006,21 +1052,15 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_observed_on_invalidate(
   if (rc != CFC_OK) {
     return rc;
   }
-  return cfc_signal_set(obs->signal, payload);
-}
-
-/**
- * @brief Invokes a payload destructor on early signal creation failure while
- * preserving prev_err.
- * @param dtor_fn Non-NULL payload destructor callback.
- * @param payload Payload value to release.
- * @param prev_err Previously accumulated error.
- * @return prev_err if non-OK, otherwise destructor result.
- */
-static CFC_NO_DISCARD cfc_error_e
-cfc_room_dtor_acc_destroy(cfc_destructor_fn dtor_fn,
-                          cfc_signal_payload_u payload, cfc_error_e prev_err) {
-  return cfc_room_err_acc_destroy(dtor_fn(payload), prev_err);
+  adopted = CFC_FALSE;
+  rc = cfc_signal_set_adopt(obs->signal, payload, &adopted);
+  if (rc != CFC_OK) {
+    if (adopted == CFC_FALSE) {
+      return cfc_room_dtor_acc_destroy(obs->dtor_fn, payload, rc);
+    }
+    return rc;
+  }
+  return CFC_OK;
 }
 
 /**
@@ -1037,6 +1077,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_dao_create_observed(
     cfc_room_dao_t *dao, cfc_bool_e is_by_id, int32_t target_id,
     cfc_destructor_fn dtor_fn, cfc_signal_t **out_signal) {
   cfc_signal_payload_u init_payload;
+  cfc_bool_e owns_init_payload;
   cfc_signal_options_t sig_opts;
   void *obs_raw;
   void *arr_raw;
@@ -1066,6 +1107,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_dao_create_observed(
     dao->observed_cap = new_cap;
   }
 
+  obs_raw = NULL;
   rc = cfc_alloc_calloc(dao->alloc, 1u, sizeof(cfc_room_observed_query_t),
                         &obs_raw);
   if (rc != CFC_OK) {
@@ -1075,11 +1117,16 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_dao_create_observed(
   obs->dao = dao;
   obs->is_by_id = is_by_id;
   obs->target_id = target_id;
+  obs->dtor_fn = dtor_fn;
+
+  memset(&init_payload, 0, sizeof(init_payload));
+  owns_init_payload = CFC_FALSE;
 
   rc = cfc_room_fetch_observed_payload(dao, is_by_id, target_id, &init_payload);
   if (rc != CFC_OK) {
-    return cfc_room_free_acc_destroy(dao->alloc, &obs_raw, rc);
+    goto cleanup;
   }
+  owns_init_payload = CFC_TRUE;
 
   memset(&sig_opts, 0, sizeof(sig_opts));
   sig_opts.alloc = dao->alloc;
@@ -1090,22 +1137,30 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_dao_create_observed(
                                   CFC_SIGNAL_TYPE_POINTER, &sig_opts,
                                   &obs->signal);
   if (rc != CFC_OK) {
-    return cfc_room_free_acc_destroy(
-        dao->alloc, &obs_raw,
-        cfc_room_dtor_acc_destroy(dtor_fn, init_payload, rc));
+    goto cleanup;
   }
+  owns_init_payload = CFC_FALSE;
 
   tables[0] = dao->meta->name;
   rc = cfc_room_invalidation_subscribe(
       dao->db, tables, 1u, cfc_room_observed_on_invalidate, obs, &obs->sub_id);
   if (rc != CFC_OK) {
-    return cfc_room_observed_one_cleanup_destroy(dao, obs, rc);
+    goto cleanup;
   }
 
   dao->observed[dao->observed_count] = obs;
   dao->observed_count += 1u;
   *out_signal = obs->signal;
   return CFC_OK;
+
+cleanup:
+  if (obs->signal != NULL) {
+    return cfc_room_observed_one_cleanup_destroy(dao, obs, rc);
+  }
+  if (owns_init_payload == CFC_TRUE) {
+    rc = cfc_room_dtor_acc_destroy(dtor_fn, init_payload, rc);
+  }
+  return cfc_room_free_acc_destroy(dao->alloc, &obs_raw, rc);
 }
 #endif
 

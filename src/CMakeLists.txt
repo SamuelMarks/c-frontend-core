@@ -1,151 +1,66 @@
-set(CFC_SOURCES
+if(_CFC_IS_DOS)
+    set(_cfc_lib_kind STATIC)
+else()
+    set(_cfc_lib_kind)
+endif()
+
+add_library(c-frontend-core ${_cfc_lib_kind}
     error.c
     memory.c
     arena.c
     string_safe.c
     sync.c
 )
-
-if(CFC_ENABLE_SIGNALS)
-    list(APPEND CFC_SOURCES
-        signals.c
-        state_registry.c
-    )
-endif()
-
-if(CFC_ENABLE_ROUTER)
-    list(APPEND CFC_SOURCES
-        router_match.c
-        router_stack.c
-        router_wasm.c
-        predictive_back.c
-    )
-endif()
-
-if(CFC_ENABLE_ROOM AND TARGET c-orm)
-    list(APPEND CFC_SOURCES
-        room_db.c
-        room_invalidation.c
-        room_dao.c
-        room_sync_json.c
-        room_sync.c
-        room_sync_realtime.c
-    )
-endif()
-
-if(CFC_ENABLE_DATA_SOURCE)
-    list(APPEND CFC_SOURCES
-        data_source.c
-    )
-    if(CFC_ENABLE_ROOM AND TARGET c-orm)
-        list(APPEND CFC_SOURCES
-            room_paging.c
-        )
-    endif()
-endif()
-
-if(CFC_ENABLE_FORMS)
-    list(APPEND CFC_SOURCES
-        form_validators.c
-        form_control.c
-        form_group.c
-        form_wizard.c
-    )
-endif()
-
-if(CFC_ENABLE_PREFERENCES)
-    list(APPEND CFC_SOURCES
-        preferences.c
-        preferences_crypto.c
-    )
-endif()
-
-if(CFC_ENABLE_I18N)
-    list(APPEND CFC_SOURCES
-        i18n.c
-        i18n_format.c
-    )
-endif()
-
-add_library(c-frontend-core ${CFC_SOURCES})
 add_library(cfc::cfc ALIAS c-frontend-core)
+set_property(TARGET c-frontend-core PROPERTY EXPORT_NAME cfc)
 
-if(NOT CFC_ENABLE_SIGNALS)
-    target_compile_definitions(c-frontend-core PUBLIC CFC_NO_SIGNALS=1)
+cfc_configure_target(c-frontend-core)
+
+function(cfc_target_subsystem enabled_var disable_macro)
+    if(${enabled_var})
+        target_sources(c-frontend-core PRIVATE ${ARGN})
+    else()
+        target_compile_definitions(c-frontend-core PUBLIC "${disable_macro}=1")
+    endif()
+endfunction()
+
+set(_cfc_has_room FALSE)
+if(CFC_ENABLE_ROOM AND TARGET c-orm)
+    set(_cfc_has_room TRUE)
 endif()
 
-if(NOT CFC_ENABLE_ROUTER)
-    target_compile_definitions(c-frontend-core PUBLIC CFC_NO_ROUTER=1)
-endif()
-
-if(NOT (CFC_ENABLE_ROOM AND TARGET c-orm))
-    target_compile_definitions(c-frontend-core PUBLIC CFC_NO_ROOM=1)
-endif()
-
-if(NOT CFC_ENABLE_DATA_SOURCE)
-    target_compile_definitions(c-frontend-core PUBLIC CFC_NO_DATA_SOURCE=1)
-endif()
-
-if(NOT CFC_ENABLE_FORMS)
-    target_compile_definitions(c-frontend-core PUBLIC CFC_NO_FORMS=1)
-endif()
-
-if(NOT CFC_ENABLE_PREFERENCES)
-    target_compile_definitions(c-frontend-core PUBLIC CFC_NO_PREFERENCES=1)
-endif()
-
-if(NOT CFC_ENABLE_I18N)
-    target_compile_definitions(c-frontend-core PUBLIC CFC_NO_I18N=1)
-endif()
+cfc_target_subsystem(CFC_ENABLE_SIGNALS     CFC_NO_SIGNALS     signals.c state_registry.c)
+cfc_target_subsystem(CFC_ENABLE_ROUTER      CFC_NO_ROUTER      router_match.c router_stack.c router_wasm.c predictive_back.c)
+cfc_target_subsystem(_cfc_has_room          CFC_NO_ROOM        room_db.c room_invalidation.c room_dao.c room_sync_json.c room_sync.c room_sync_realtime.c)
+cfc_target_subsystem(CFC_ENABLE_DATA_SOURCE CFC_NO_DATA_SOURCE data_source.c $<$<BOOL:${_cfc_has_room}>:room_paging.c>)
+cfc_target_subsystem(CFC_ENABLE_FORMS       CFC_NO_FORMS       form_validators.c form_control.c form_group.c form_wizard.c)
+cfc_target_subsystem(CFC_ENABLE_PREFERENCES CFC_NO_PREFERENCES preferences.c preferences_crypto.c)
+cfc_target_subsystem(CFC_ENABLE_I18N        CFC_NO_I18N        i18n.c i18n_format.c)
 
 target_include_directories(c-frontend-core PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
 )
 
-if(_CFC_STATIC_CAH_IN_DLL)
-    target_link_libraries(c-frontend-core
-        PUBLIC
-            cfs
-            c89stringutils
-            c_str_span
-        PRIVATE
-            c-abstract-http
-            $<BUILD_INTERFACE:cfc_build_flags>
-    )
-    target_include_directories(c-frontend-core PUBLIC
-        $<TARGET_PROPERTY:c-abstract-http,INTERFACE_INCLUDE_DIRECTORIES>
-    )
-    target_compile_definitions(c-frontend-core PUBLIC
-        $<TARGET_PROPERTY:c-abstract-http,INTERFACE_COMPILE_DEFINITIONS>
-    )
-    target_link_options(c-frontend-core PRIVATE
-        "/EXPORT:http_client_init"
-        "/EXPORT:http_client_free"
-        "/EXPORT:http_response_init"
-        "/EXPORT:http_response_free"
-        "/EXPORT:http_headers_add"
-        "/EXPORT:http_headers_get"
-    )
-else()
-    target_link_libraries(c-frontend-core
-        PUBLIC
-            cfs
-            c89stringutils
-            c_str_span
-            c-abstract-http
-        PRIVATE
-            $<BUILD_INTERFACE:cfc_build_flags>
-    )
-endif()
+target_link_libraries(c-frontend-core
+    PUBLIC
+        cfs
+    PRIVATE
+        c89stringutils
+)
 
-if(CFC_ENABLE_ROOM AND TARGET c-orm)
+if(_cfc_has_room)
     target_link_libraries(c-frontend-core PUBLIC c-orm)
     target_compile_definitions(c-frontend-core PRIVATE CFC_HAS_ORM=1)
 endif()
 
 if(TARGET c_cdd)
-    target_link_libraries(c-frontend-core PUBLIC c_cdd)
+    get_target_property(_cfc_cdd_real c_cdd ALIASED_TARGET)
+    if(_cfc_cdd_real)
+        target_link_libraries(c-frontend-core PUBLIC "${_cfc_cdd_real}")
+    else()
+        target_link_libraries(c-frontend-core PUBLIC c_cdd)
+    endif()
 endif()
 
 if(_CFC_SINGLE_THREADED)
@@ -155,41 +70,40 @@ elseif(TARGET Threads::Threads)
 endif()
 
 if(_CFC_ENABLE_TESTING)
-    target_compile_definitions(c-frontend-core PUBLIC CFC_TESTING=1)
+    target_compile_definitions(c-frontend-core PUBLIC $<BUILD_INTERFACE:CFC_TESTING=1>)
 endif()
 
-if(TARGET cfc_coverage_flags)
-    target_link_libraries(c-frontend-core PUBLIC $<BUILD_INTERFACE:cfc_coverage_flags>)
+if(_CFC_STATIC_CAH_IN_DLL)
+    target_link_libraries(c-frontend-core PRIVATE c-abstract-http)
+    target_include_directories(c-frontend-core SYSTEM PUBLIC
+        $<TARGET_PROPERTY:c-abstract-http,INTERFACE_INCLUDE_DIRECTORIES>
+    )
+    target_compile_definitions(c-frontend-core PUBLIC
+        $<TARGET_PROPERTY:c-abstract-http,INTERFACE_COMPILE_DEFINITIONS>
+    )
+    target_link_options(c-frontend-core PRIVATE
+        /EXPORT:http_client_init
+        /EXPORT:http_client_free
+        /EXPORT:http_response_init
+        /EXPORT:http_response_free
+        /EXPORT:http_headers_add
+        /EXPORT:http_headers_get
+    )
+else()
+    target_link_libraries(c-frontend-core PUBLIC c-abstract-http)
 endif()
 
-if(BUILD_SHARED_LIBS)
+get_target_property(_cfc_target_type c-frontend-core TYPE)
+if(_cfc_target_type STREQUAL "SHARED_LIBRARY")
     target_compile_definitions(c-frontend-core
         PRIVATE CFC_EXPORTS=1
-        PUBLIC CFC_BUILD_SHARED=1
+        PUBLIC  CFC_BUILD_SHARED=1
     )
     set_target_properties(c-frontend-core PROPERTIES
-        C_VISIBILITY_PRESET hidden
-        VISIBILITY_INLINES_HIDDEN ON
-        VERSION ${PROJECT_VERSION}
+        VERSION   ${PROJECT_VERSION}
         SOVERSION ${PROJECT_VERSION_MAJOR}
     )
-endif()
-
-set_target_properties(c-frontend-core PROPERTIES
-    C_STANDARD 90
-    C_STANDARD_REQUIRED ON
-    INTERPROCEDURAL_OPTIMIZATION ${_CFC_IPO_SUPPORTED}
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
-    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/lib"
-)
-if(EMSCRIPTEN)
-    set_target_properties(c-frontend-core PROPERTIES C_EXTENSIONS ON)
-else()
-    set_target_properties(c-frontend-core PROPERTIES C_EXTENSIONS OFF)
-endif()
-if(_CFC_IS_MSVC_FRONTEND AND NOT _CFC_MSVC_RUNTIME_LIBRARY STREQUAL "")
-    set_target_properties(c-frontend-core PROPERTIES
-        MSVC_RUNTIME_LIBRARY "${_CFC_MSVC_RUNTIME_LIBRARY}"
-    )
+    if(NOT _CFC_IS_WATCOM AND NOT CMAKE_GENERATOR MATCHES "Visual Studio 8 2005")
+        set_property(TARGET c-frontend-core PROPERTY C_VISIBILITY_PRESET hidden)
+    endif()
 endif()

@@ -72,6 +72,15 @@ struct cfc_i18n {
 };
 
 /**
+ * @brief Preserves the earliest non-OK `cfc_error_e`.
+ * @param cur_err Newly observed status.
+ * @param prev_err Previously accumulated status.
+ * @return `prev_err` if non-OK, otherwise `cur_err`.
+ */
+CFC_NO_DISCARD cfc_error_e cfc_i18n_err_acc_destroy(cfc_error_e cur_err,
+                                                    cfc_error_e prev_err);
+
+/**
  * @brief Extracts the lowercased primary language subtag (up to 8 ASCII chars
  * before `'-'` or `'_'`) from `locale`.
  * @param locale Locale tag (NULL or `""` yields `"en"`).

@@ -18,10 +18,14 @@
 typedef struct cfc_room_flush_ctx {
   /** @brief Owning Room database handle. */
   cfc_room_db_t *db;
-  /** @brief Dirty table bitset words being flushed. */
-  const uint64_t *dirty_bits;
+  /** @brief Owned heap dirty table bitset words being flushed. */
+  uint64_t *dirty_bits;
   /** @brief Number of 64-bit words in dirty_bits[]. */
   size_t word_count;
+  /** @brief Reference count (`2` across heap UI dispatch, `0` on stack). */
+  int refs;
+  /** @brief `CFC_TRUE` when this context was heap-allocated for UI dispatch. */
+  cfc_bool_e heap_ctx;
 } cfc_room_flush_ctx_t;
 
 #ifndef CFC_NO_SIGNALS
@@ -196,6 +200,18 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_tx_push(cfc_room_db_t *db,
   inv = &db->invalidation;
   words = cfc_room_calc_bitset_words(inv->table_cap);
   if (inv->bitset_words < words) {
+    size_t old_words;
+    old_words = inv->bitset_words;
+    for (i = 0u; i < inv->tx_dirty_cap; ++i) {
+      rc = cfc_alloc_realloc(db->alloc, inv->tx_dirty_stack[i],
+                             words * sizeof(uint64_t), &new_raw);
+      if (rc != CFC_OK) {
+        return rc;
+      }
+      memset((uint64_t *)new_raw + old_words, 0,
+             (words - old_words) * sizeof(uint64_t));
+      inv->tx_dirty_stack[i] = (uint64_t *)new_raw;
+    }
     inv->bitset_words = words;
   }
 
@@ -227,8 +243,8 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_tx_push(cfc_room_db_t *db,
   return CFC_OK;
 }
 
-CFC_NO_DISCARD cfc_error_e
-cfc_room_invalidation_tx_rollback(cfc_room_db_t *db, size_t prev_depth) {
+CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_tx_rollback_destroy(
+    cfc_room_db_t *db, size_t prev_depth) {
   struct cfc_room_invalidation *inv;
   inv = &db->invalidation;
   memset(inv->tx_dirty_stack[prev_depth - 1u], 0,
@@ -288,19 +304,99 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_is_sub_active(
   return cfc_mutex_unlock(db->mutex);
 }
 
+/**
+ * @brief Unlocks `mutex` when `is_locked == CFC_TRUE` and preserves `prev_err`.
+ * @param mutex Non-NULL mutex handle.
+ * @param is_locked `CFC_TRUE` if caller currently holds `mutex`.
+ * @param prev_err Previously accumulated error.
+ * @return `prev_err` if non-OK, otherwise result of `cfc_mutex_unlock`.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_room_unlock_if_held_destroy(
+    cfc_mutex_t *mutex, cfc_bool_e is_locked, cfc_error_e prev_err) {
+  if (is_locked == CFC_TRUE) {
+    return cfc_room_mutex_unlock_destroy(mutex, prev_err);
+  }
+  return prev_err;
+}
+
 #ifndef CFC_NO_SIGNALS
 /**
- * @brief Ends a signal batch and preserves earliest error across prev_err and
- * batch_end.
+ * @brief Ends a signal batch when `in_batch == CFC_TRUE` and preserves earliest
+ * error across `prev_err` and `batch_end`.
  * @param graph Optional signal graph handle.
+ * @param in_batch `CFC_TRUE` if a batch scope is currently open.
  * @param prev_err Previously accumulated error.
- * @return prev_err if non-OK, otherwise batch_end result.
+ * @return `prev_err` if non-OK, otherwise `batch_end` result.
  */
-static CFC_NO_DISCARD cfc_error_e
-cfc_room_batch_end_destroy(cfc_signal_graph_t *graph, cfc_error_e prev_err) {
-  return cfc_room_err_acc_destroy(cfc_signal_batch_end(graph), prev_err);
+static CFC_NO_DISCARD cfc_error_e cfc_room_batch_end_if_open_destroy(
+    cfc_signal_graph_t *graph, cfc_bool_e in_batch, cfc_error_e prev_err) {
+  if (in_batch == CFC_TRUE) {
+    return cfc_room_err_acc_destroy(cfc_signal_batch_end(graph), prev_err);
+  }
+  return prev_err;
 }
 #endif
+
+/**
+ * @brief Acquires `mutex` during teardown refcount updates, returning its
+ * `cfc_error_e` status so callers can still release resources on fault.
+ * @param mutex Non-NULL mutex handle.
+ * @return `CFC_OK` if locked, or mutex lock error.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_room_try_lock_destroy(cfc_mutex_t *mutex) {
+  return cfc_mutex_lock(mutex);
+}
+
+/**
+ * @brief Releases one (or both, on unqueued `dispatch_fn` failure) reference(s)
+ * on a heap-allocated `cfc_room_flush_ctx_t` while preserving `prev_err`.
+ * @param db Non-NULL Room database handle.
+ * @param hctx Non-NULL heap flush context.
+ * @param from_caller `CFC_TRUE` when releasing the caller reference in
+ * `cfc_room_flush_bits`, `CFC_FALSE` when releasing the task reference.
+ * @param prev_err Previously accumulated error code.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_room_hctx_release_destroy(cfc_room_db_t *db, cfc_room_flush_ctx_t *hctx,
+                              cfc_bool_e from_caller, cfc_error_e prev_err) {
+  cfc_allocator_t local_alloc;
+  const cfc_allocator_t *alloc;
+  cfc_bool_e should_free;
+  void *bits_raw;
+  void *ctx_raw;
+  cfc_error_e lock_rc;
+  cfc_error_e err;
+
+  alloc = NULL;
+  if (db->alloc != NULL) {
+    local_alloc = db->custom_alloc;
+    alloc = &local_alloc;
+  }
+  err = prev_err;
+  lock_rc = cfc_room_try_lock_destroy(db->mutex);
+  if (lock_rc != CFC_OK) {
+    err = cfc_room_err_acc_destroy(lock_rc, err);
+  }
+  if (from_caller == CFC_TRUE && prev_err != CFC_OK && hctx->refs == 2) {
+    hctx->refs = 0;
+  } else {
+    hctx->refs -= 1;
+  }
+  should_free = (hctx->refs == 0) ? CFC_TRUE : CFC_FALSE;
+  if (lock_rc == CFC_OK) {
+    err = cfc_room_mutex_unlock_destroy(db->mutex, err);
+  }
+  if (should_free == CFC_TRUE) {
+    bits_raw = (void *)hctx->dirty_bits;
+    hctx->dirty_bits = NULL;
+    ctx_raw = (void *)hctx;
+    err = cfc_room_free_acc_destroy(alloc, &bits_raw, err);
+    err = cfc_room_free_acc_destroy(alloc, &ctx_raw, err);
+  }
+  return err;
+}
 
 /**
  * @brief UI-thread task updating reactive table version signals and invoking
@@ -312,6 +408,10 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_flush_ui_task(void *task_arg) {
   cfc_room_flush_ctx_t *ctx;
   cfc_room_db_t *db;
   struct cfc_room_invalidation *inv;
+  cfc_allocator_t local_alloc;
+  const cfc_allocator_t *alloc;
+  cfc_bool_e heap_ctx;
+  void *bits_raw;
   cfc_error_e rc;
   size_t s;
   size_t i;
@@ -322,39 +422,51 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_flush_ui_task(void *task_arg) {
   size_t call_count;
   void *raw;
   cfc_bool_e is_active;
+  cfc_bool_e is_locked;
 #ifndef CFC_NO_SIGNALS
   cfc_room_sig_update_t *sig_updates;
   size_t sig_count;
   void *sig_raw;
+  cfc_bool_e in_batch;
 #endif
 
   ctx = (cfc_room_flush_ctx_t *)task_arg;
   db = ctx->db;
   inv = &db->invalidation;
+  alloc = NULL;
+  if (db->alloc != NULL) {
+    local_alloc = db->custom_alloc;
+    alloc = &local_alloc;
+  }
+  heap_ctx = ctx->heap_ctx;
   calls = NULL;
   call_count = 0u;
+  is_locked = CFC_FALSE;
 #ifndef CFC_NO_SIGNALS
   sig_updates = NULL;
   sig_count = 0u;
+  in_batch = CFC_FALSE;
 #endif
 
   rc = cfc_mutex_lock(db->mutex);
   if (rc != CFC_OK) {
-    return rc;
+    goto cleanup;
   }
+  is_locked = CFC_TRUE;
 
 #ifndef CFC_NO_SIGNALS
   rc = cfc_alloc_calloc(db->alloc, inv->table_count,
                         sizeof(cfc_room_sig_update_t), &sig_raw);
   if (rc != CFC_OK) {
-    return cfc_room_mutex_unlock_destroy(db->mutex, rc);
+    goto cleanup;
   }
   sig_updates = (cfc_room_sig_update_t *)sig_raw;
 #endif
 
   for (s = 0u; s < inv->table_count; ++s) {
     w = s / 64u;
-    if ((ctx->dirty_bits[w] & (((uint64_t)1u) << (s % 64u))) != 0u) {
+    if (w < ctx->word_count &&
+        (ctx->dirty_bits[w] & (((uint64_t)1u) << (s % 64u))) != 0u) {
       inv->tables[s].version += (int64_t)1;
 #ifndef CFC_NO_SIGNALS
       if (inv->tables[s].version_signal != NULL) {
@@ -370,13 +482,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_flush_ui_task(void *task_arg) {
     rc = cfc_alloc_calloc(db->alloc, inv->observer_count,
                           sizeof(cfc_room_obs_call_t), &raw);
     if (rc != CFC_OK) {
-#ifndef CFC_NO_SIGNALS
-      return cfc_room_mutex_unlock_destroy(
-          db->mutex,
-          cfc_room_free_acc_destroy(db->alloc, (void **)&sig_updates, rc));
-#else
-      return cfc_room_mutex_unlock_destroy(db->mutex, rc);
-#endif
+      goto cleanup;
     }
     calls = (cfc_room_obs_call_t *)raw;
 
@@ -398,17 +504,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_flush_ui_task(void *task_arg) {
       rc = cfc_alloc_calloc(db->alloc, inv->table_count, sizeof(const char *),
                             &raw);
       if (rc != CFC_OK) {
-#ifndef CFC_NO_SIGNALS
-        return cfc_room_mutex_unlock_destroy(
-            db->mutex, cfc_room_obs_calls_cleanup_destroy(
-                           db->alloc, calls, call_count,
-                           cfc_room_free_acc_destroy(
-                               db->alloc, (void **)&sig_updates, rc)));
-#else
-        return cfc_room_mutex_unlock_destroy(
-            db->mutex, cfc_room_obs_calls_cleanup_destroy(db->alloc, calls,
-                                                          call_count, rc));
-#endif
+        goto cleanup;
       }
 
       calls[call_count].sub_id = inv->observers[i].sub_id;
@@ -432,100 +528,121 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_flush_ui_task(void *task_arg) {
     }
   }
 
+  is_locked = CFC_FALSE;
   rc = cfc_mutex_unlock(db->mutex);
   if (rc != CFC_OK) {
-    cfc_error_e clean_rc;
-#ifndef CFC_NO_SIGNALS
-    clean_rc = cfc_room_obs_calls_cleanup_destroy(
-        db->alloc, calls, call_count,
-        cfc_room_free_acc_destroy(db->alloc, (void **)&sig_updates, rc));
-#else
-    clean_rc =
-        cfc_room_obs_calls_cleanup_destroy(db->alloc, calls, call_count, rc);
-#endif
-    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+    goto cleanup;
   }
 
 #ifndef CFC_NO_SIGNALS
   rc = cfc_signal_batch_begin(db->signal_graph);
   if (rc != CFC_OK) {
-    cfc_error_e clean_rc;
-    clean_rc = cfc_room_obs_calls_cleanup_destroy(
-        db->alloc, calls, call_count,
-        cfc_room_free_acc_destroy(db->alloc, (void **)&sig_updates, rc));
-    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+    goto cleanup;
   }
+  in_batch = CFC_TRUE;
 
   for (i = 0u; i < sig_count; ++i) {
     rc = cfc_signal_int64_set(sig_updates[i].sig, sig_updates[i].version);
     if (rc != CFC_OK) {
-      cfc_error_e clean_rc;
-      clean_rc = cfc_room_obs_calls_cleanup_destroy(
-          db->alloc, calls, call_count,
-          cfc_room_free_acc_destroy(
-              db->alloc, (void **)&sig_updates,
-              cfc_room_batch_end_destroy(db->signal_graph, rc)));
-      return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+      goto cleanup;
     }
   }
-  rc = cfc_room_free_acc_destroy(db->alloc, (void **)&sig_updates, CFC_OK);
 #endif
 
   for (i = 0u; i < call_count; ++i) {
     is_active = CFC_FALSE;
-    rc = cfc_room_is_sub_active(db, calls[i].sub_id, &is_active);
+    rc = cfc_room_err_acc_destroy(
+        cfc_room_is_sub_active(db, calls[i].sub_id, &is_active), rc);
     if (rc != CFC_OK) {
-#ifndef CFC_NO_SIGNALS
-      return cfc_room_obs_calls_cleanup_destroy(
-          db->alloc, calls, call_count,
-          cfc_room_batch_end_destroy(db->signal_graph, rc));
-#else
-      return cfc_room_obs_calls_cleanup_destroy(db->alloc, calls, call_count,
-                                                rc);
-#endif
+      goto cleanup;
     }
     if (is_active == CFC_TRUE) {
       rc = calls[i].callback_fn(db, calls[i].table_names, calls[i].num_tables,
                                 calls[i].userdata);
       if (rc != CFC_OK) {
-#ifndef CFC_NO_SIGNALS
-        return cfc_room_obs_calls_cleanup_destroy(
-            db->alloc, calls, call_count,
-            cfc_room_batch_end_destroy(db->signal_graph, rc));
-#else
-        return cfc_room_obs_calls_cleanup_destroy(db->alloc, calls, call_count,
-                                                  rc);
-#endif
+        goto cleanup;
       }
     }
   }
 
-  rc = cfc_room_obs_calls_cleanup_destroy(db->alloc, calls, call_count, CFC_OK);
+cleanup:
+  rc = cfc_room_obs_calls_cleanup_destroy(alloc, calls, call_count, rc);
 #ifndef CFC_NO_SIGNALS
-  return cfc_room_batch_end_destroy(db->signal_graph, rc);
-#else
-  return rc;
+  rc = cfc_room_free_acc_destroy(alloc, (void **)&sig_updates, rc);
+  rc = cfc_room_batch_end_if_open_destroy(db->signal_graph, in_batch, rc);
 #endif
+  rc = cfc_room_unlock_if_held_destroy(db->mutex, is_locked, rc);
+  bits_raw = (void *)ctx->dirty_bits;
+  ctx->dirty_bits = NULL;
+  rc = cfc_room_free_acc_destroy(alloc, &bits_raw, rc);
+  if (heap_ctx == CFC_TRUE) {
+    rc = cfc_room_hctx_release_destroy(db, ctx, CFC_FALSE, rc);
+  }
+  return rc;
 }
 
 /**
- * @brief Dispatches dirty_bits notifications through db->ui_dispatcher.
+ * @brief Dispatches `*io_bits_raw` notifications through `db->ui_dispatcher`,
+ * transferring ownership of `*io_bits_raw` into a reference-counted heap task
+ * context when a `dispatch_fn` is configured.
  * @param db Non-NULL Room database handle.
- * @param dirty_bits Non-NULL bitset array of dirty table slots.
- * @param word_count Number of 64-bit words in dirty_bits[].
+ * @param io_bits_raw Non-NULL address of heap bitset buffer (cleared on
+ * handoff).
+ * @param word_count Number of 64-bit words in `*io_bits_raw`.
  * @return CFC_OK on success, or percolated error.
  */
-static CFC_NO_DISCARD cfc_error_e cfc_room_flush_bits(
-    cfc_room_db_t *db, const uint64_t *dirty_bits, size_t word_count) {
-  cfc_room_flush_ctx_t ctx;
-  ctx.db = db;
-  ctx.dirty_bits = dirty_bits;
-  ctx.word_count = word_count;
-  return cfc_ui_dispatch(&db->ui_dispatcher, cfc_room_flush_ui_task, &ctx);
+static CFC_NO_DISCARD cfc_error_e cfc_room_flush_bits(cfc_room_db_t *db,
+                                                      void **io_bits_raw,
+                                                      size_t word_count) {
+  cfc_room_flush_ctx_t stack_ctx;
+  cfc_room_flush_ctx_t *hctx;
+  void *ctx_raw;
+  cfc_error_e rc;
+
+  if (db->ui_dispatcher.dispatch_fn == NULL) {
+    stack_ctx.db = db;
+    stack_ctx.dirty_bits = (uint64_t *)(*io_bits_raw);
+    stack_ctx.word_count = word_count;
+    stack_ctx.refs = 0;
+    stack_ctx.heap_ctx = CFC_FALSE;
+    *io_bits_raw = NULL;
+    return cfc_room_flush_ui_task(&stack_ctx);
+  }
+
+  ctx_raw = NULL;
+  rc = cfc_alloc_calloc(db->alloc, 1u, sizeof(cfc_room_flush_ctx_t), &ctx_raw);
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  hctx = (cfc_room_flush_ctx_t *)ctx_raw;
+  hctx->db = db;
+  hctx->dirty_bits = (uint64_t *)(*io_bits_raw);
+  hctx->word_count = word_count;
+  hctx->refs = 2;
+  hctx->heap_ctx = CFC_TRUE;
+  *io_bits_raw = NULL;
+
+  return cfc_room_hctx_release_destroy(
+      db, hctx, CFC_TRUE,
+      db->ui_dispatcher.dispatch_fn(cfc_room_flush_ui_task, hctx,
+                                    db->ui_dispatcher.ui_ctx));
 }
 
-CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_tx_commit(cfc_room_db_t *db,
-                                                           size_t prev_depth) {
+CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_tx_merge_locked_destroy(
+    cfc_room_db_t *db, size_t prev_depth) {
+  struct cfc_room_invalidation *inv;
+  size_t w;
+
+  inv = &db->invalidation;
+  for (w = 0u; w < inv->bitset_words; ++w) {
+    inv->tx_dirty_stack[prev_depth - 2u][w] |=
+        inv->tx_dirty_stack[prev_depth - 1u][w];
+    inv->tx_dirty_stack[prev_depth - 1u][w] = (uint64_t)0u;
+  }
+  return CFC_OK;
+}
+
+CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_tx_commit(cfc_room_db_t *db) {
   struct cfc_room_invalidation *inv;
   cfc_error_e rc;
   size_t w;
@@ -533,23 +650,17 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_tx_commit(cfc_room_db_t *db,
   int has_dirty;
   void *copy_raw;
   uint64_t *dirty_copy;
+  cfc_bool_e is_locked;
 
   inv = &db->invalidation;
+  copy_raw = NULL;
   rc = cfc_mutex_lock(db->mutex);
   if (rc != CFC_OK) {
     return rc;
   }
+  is_locked = CFC_TRUE;
 
   words = inv->bitset_words;
-  if (prev_depth > 1u) {
-    for (w = 0u; w < words; ++w) {
-      inv->tx_dirty_stack[prev_depth - 2u][w] |=
-          inv->tx_dirty_stack[prev_depth - 1u][w];
-      inv->tx_dirty_stack[prev_depth - 1u][w] = (uint64_t)0u;
-    }
-    return cfc_mutex_unlock(db->mutex);
-  }
-
   has_dirty = 0;
   for (w = 0u; w < words; ++w) {
     if (inv->tx_dirty_stack[0][w] != (uint64_t)0u) {
@@ -558,12 +669,12 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_tx_commit(cfc_room_db_t *db,
     }
   }
   if (has_dirty == 0) {
-    return cfc_mutex_unlock(db->mutex);
+    goto cleanup;
   }
 
   rc = cfc_alloc_calloc(db->alloc, words, sizeof(uint64_t), &copy_raw);
   if (rc != CFC_OK) {
-    return cfc_room_mutex_unlock_destroy(db->mutex, rc);
+    goto cleanup;
   }
   dirty_copy = (uint64_t *)copy_raw;
   for (w = 0u; w < words; ++w) {
@@ -571,13 +682,20 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_tx_commit(cfc_room_db_t *db,
     inv->tx_dirty_stack[0][w] = (uint64_t)0u;
   }
 
+  is_locked = CFC_FALSE;
   rc = cfc_mutex_unlock(db->mutex);
   if (rc != CFC_OK) {
-    return cfc_room_free_acc_destroy(db->alloc, &copy_raw, rc);
+    goto cleanup;
   }
 
-  return cfc_room_free_acc_destroy(db->alloc, &copy_raw,
-                                   cfc_room_flush_bits(db, dirty_copy, words));
+  rc = cfc_room_flush_bits(db, &copy_raw, words);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+
+cleanup:
+  rc = cfc_room_unlock_if_held_destroy(db->mutex, is_locked, rc);
+  return cfc_room_free_acc_destroy(db->alloc, &copy_raw, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_notify_all(cfc_room_db_t *db) {
@@ -587,33 +705,43 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_notify_all(cfc_room_db_t *db) {
   size_t words;
   void *raw;
   uint64_t *dirty_bits;
+  cfc_bool_e is_locked;
 
   inv = &db->invalidation;
+  raw = NULL;
   rc = cfc_mutex_lock(db->mutex);
   if (rc != CFC_OK) {
     return rc;
   }
+  is_locked = CFC_TRUE;
   if (inv->table_count == 0u) {
-    return cfc_mutex_unlock(db->mutex);
+    goto cleanup;
   }
 
   words = inv->bitset_words;
   rc = cfc_alloc_calloc(db->alloc, words, sizeof(uint64_t), &raw);
   if (rc != CFC_OK) {
-    return cfc_room_mutex_unlock_destroy(db->mutex, rc);
+    goto cleanup;
   }
   dirty_bits = (uint64_t *)raw;
   for (s = 0u; s < inv->table_count; ++s) {
     dirty_bits[s / 64u] |= (((uint64_t)1u) << (s % 64u));
   }
 
+  is_locked = CFC_FALSE;
   rc = cfc_mutex_unlock(db->mutex);
   if (rc != CFC_OK) {
-    return cfc_room_free_acc_destroy(db->alloc, &raw, rc);
+    goto cleanup;
   }
 
-  return cfc_room_free_acc_destroy(db->alloc, &raw,
-                                   cfc_room_flush_bits(db, dirty_bits, words));
+  rc = cfc_room_flush_bits(db, &raw, words);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+
+cleanup:
+  rc = cfc_room_unlock_if_held_destroy(db->mutex, is_locked, rc);
+  return cfc_room_free_acc_destroy(db->alloc, &raw, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_db_get_invalidation(
@@ -690,6 +818,7 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_notify_tables(
   size_t *slots;
   void *bits_raw;
   uint64_t *dirty_bits;
+  cfc_bool_e is_locked;
 
   if (db == NULL || table_names == NULL) {
     return CFC_ERR_INVAL;
@@ -703,6 +832,10 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_notify_tables(
     }
   }
 
+  slots_raw = NULL;
+  bits_raw = NULL;
+  is_locked = CFC_FALSE;
+
   rc = cfc_alloc_calloc(db->alloc, num_tables, sizeof(size_t), &slots_raw);
   if (rc != CFC_OK) {
     return rc;
@@ -712,15 +845,15 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_notify_tables(
   inv = &db->invalidation;
   rc = cfc_mutex_lock(db->mutex);
   if (rc != CFC_OK) {
-    return cfc_room_free_acc_destroy(db->alloc, &slots_raw, rc);
+    goto cleanup;
   }
+  is_locked = CFC_TRUE;
 
   for (i = 0u; i < num_tables; ++i) {
     slot = 0u;
     rc = cfc_room_ensure_slot_locked(db, table_names[i], &slot);
     if (rc != CFC_OK) {
-      return cfc_room_free_acc_destroy(
-          db->alloc, &slots_raw, cfc_room_mutex_unlock_destroy(db->mutex, rc));
+      goto cleanup;
     }
     slots[i] = slot;
   }
@@ -731,15 +864,14 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_notify_tables(
       inv->tx_dirty_stack[db->tx_depth - 1u][slot / 64u] |=
           (((uint64_t)1u) << (slot % 64u));
     }
-    return cfc_room_free_acc_destroy(db->alloc, &slots_raw,
-                                     cfc_mutex_unlock(db->mutex));
+    rc = CFC_OK;
+    goto cleanup;
   }
 
   words = inv->bitset_words;
   rc = cfc_alloc_calloc(db->alloc, words, sizeof(uint64_t), &bits_raw);
   if (rc != CFC_OK) {
-    return cfc_room_free_acc_destroy(
-        db->alloc, &slots_raw, cfc_room_mutex_unlock_destroy(db->mutex, rc));
+    goto cleanup;
   }
   dirty_bits = (uint64_t *)bits_raw;
   for (i = 0u; i < num_tables; ++i) {
@@ -747,17 +879,20 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_notify_tables(
     dirty_bits[slot / 64u] |= (((uint64_t)1u) << (slot % 64u));
   }
 
+  is_locked = CFC_FALSE;
   rc = cfc_mutex_unlock(db->mutex);
   if (rc != CFC_OK) {
-    return cfc_room_free_acc_destroy(
-        db->alloc, &bits_raw,
-        cfc_room_free_acc_destroy(db->alloc, &slots_raw, rc));
+    goto cleanup;
   }
-  rc = cfc_room_free_acc_destroy(db->alloc, &slots_raw, CFC_OK);
+  rc = cfc_room_flush_bits(db, &bits_raw, words);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
 
-  return cfc_room_free_acc_destroy(
-      db->alloc, &bits_raw,
-      cfc_room_err_acc_destroy(cfc_room_flush_bits(db, dirty_bits, words), rc));
+cleanup:
+  rc = cfc_room_unlock_if_held_destroy(db->mutex, is_locked, rc);
+  rc = cfc_room_free_acc_destroy(db->alloc, &bits_raw, rc);
+  return cfc_room_free_acc_destroy(db->alloc, &slots_raw, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_subscribe(
@@ -775,6 +910,7 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_subscribe(
   void *bits_raw;
   void *obs_raw;
   uint64_t *watch_bits;
+  cfc_bool_e is_locked;
 
   if (out_sub_id == NULL) {
     return CFC_ERR_INVAL;
@@ -790,6 +926,10 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_subscribe(
     }
   }
 
+  slots_raw = NULL;
+  bits_raw = NULL;
+  is_locked = CFC_FALSE;
+
   rc = cfc_alloc_calloc(db->alloc, num_tables, sizeof(size_t), &slots_raw);
   if (rc != CFC_OK) {
     return rc;
@@ -799,15 +939,15 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_subscribe(
   inv = &db->invalidation;
   rc = cfc_mutex_lock(db->mutex);
   if (rc != CFC_OK) {
-    return cfc_room_free_acc_destroy(db->alloc, &slots_raw, rc);
+    goto cleanup;
   }
+  is_locked = CFC_TRUE;
 
   for (i = 0u; i < num_tables; ++i) {
     slot = 0u;
     rc = cfc_room_ensure_slot_locked(db, table_names[i], &slot);
     if (rc != CFC_OK) {
-      return cfc_room_free_acc_destroy(
-          db->alloc, &slots_raw, cfc_room_mutex_unlock_destroy(db->mutex, rc));
+      goto cleanup;
     }
     slots[i] = slot;
   }
@@ -815,8 +955,7 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_subscribe(
   words = inv->bitset_words;
   rc = cfc_alloc_calloc(db->alloc, words, sizeof(uint64_t), &bits_raw);
   if (rc != CFC_OK) {
-    return cfc_room_free_acc_destroy(
-        db->alloc, &slots_raw, cfc_room_mutex_unlock_destroy(db->mutex, rc));
+    goto cleanup;
   }
   watch_bits = (uint64_t *)bits_raw;
   for (i = 0u; i < num_tables; ++i) {
@@ -829,10 +968,7 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_subscribe(
     rc = cfc_alloc_realloc(db->alloc, inv->observers,
                            new_cap * sizeof(cfc_room_observer_t), &obs_raw);
     if (rc != CFC_OK) {
-      return cfc_room_free_acc_destroy(
-          db->alloc, &slots_raw,
-          cfc_room_mutex_unlock_destroy(
-              db->mutex, cfc_room_free_acc_destroy(db->alloc, &bits_raw, rc)));
+      goto cleanup;
     }
     inv->observers = (cfc_room_observer_t *)obs_raw;
     inv->observer_cap = new_cap;
@@ -846,9 +982,13 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_subscribe(
   *out_sub_id = inv->next_sub_id;
   inv->next_sub_id += (uint64_t)1u;
   inv->observer_count += 1u;
+  bits_raw = NULL;
+  rc = CFC_OK;
 
-  return cfc_room_free_acc_destroy(db->alloc, &slots_raw,
-                                   cfc_mutex_unlock(db->mutex));
+cleanup:
+  rc = cfc_room_unlock_if_held_destroy(db->mutex, is_locked, rc);
+  rc = cfc_room_free_acc_destroy(db->alloc, &bits_raw, rc);
+  return cfc_room_free_acc_destroy(db->alloc, &slots_raw, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_unsubscribe(cfc_room_db_t *db,
@@ -919,7 +1059,7 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_get_table_signal(
   slot = 0u;
   rc = cfc_room_ensure_slot_locked(db, table_name, &slot);
   if (rc != CFC_OK) {
-    return cfc_room_mutex_unlock_destroy(db->mutex, rc);
+    goto cleanup;
   }
 
   if (inv->tables[slot].version_signal == NULL) {
@@ -932,11 +1072,12 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_get_table_signal(
                                     CFC_SIGNAL_TYPE_INT64, &sig_opts,
                                     &inv->tables[slot].version_signal);
     if (rc != CFC_OK) {
-      return cfc_room_mutex_unlock_destroy(db->mutex, rc);
+      goto cleanup;
     }
   }
-
   *out_version_signal = inv->tables[slot].version_signal;
-  return cfc_mutex_unlock(db->mutex);
+
+cleanup:
+  return cfc_room_mutex_unlock_destroy(db->mutex, rc);
 #endif
 }

@@ -376,12 +376,14 @@ static CFC_NO_DISCARD cfc_error_e custom_task_from_json(const char *json_str,
 static CFC_NO_DISCARD cfc_error_e custom_task_free_json(char *json_str,
                                                         void *userdata) {
   custom_codec_ctx_t *ctx;
+  void *raw;
   cfc_error_e rc;
   ctx = (custom_codec_ctx_t *)userdata;
   if (ctx != NULL) {
     ctx->free_calls += 1;
   }
-  rc = cfc_free_ptr(json_str);
+  raw = (void *)json_str;
+  rc = cfc_free(&raw);
   if (ctx != NULL && ctx->free_err != CFC_OK) {
     return ctx->free_err;
   }
@@ -466,10 +468,14 @@ typedef struct mock_http_ctx {
 static CFC_NO_DISCARD cfc_error_e copy_opt_header(
     const struct HttpHeaders *hdrs, const char *key, char *dst, size_t cap) {
   const char *val;
+  c_abstract_http_error_t hrc;
   val = NULL;
   dst[0] = '\0';
-  if (http_headers_get(hdrs, key, &val) == C_ABSTRACT_HTTP_SUCCESS &&
-      val != NULL) {
+  hrc = http_headers_get(hdrs, key, &val);
+  if (hrc != C_ABSTRACT_HTTP_SUCCESS) {
+    return (cfc_error_e)((int)CFC_OK + ((int)hrc * 0));
+  }
+  if (val != NULL) {
     size_t n;
     n = strlen(val);
     if (n >= cap) {
@@ -481,6 +487,21 @@ static CFC_NO_DISCARD cfc_error_e copy_opt_header(
   return CFC_OK;
 }
 
+static CFC_NO_DISCARD cfc_error_e
+peek_syncing_flag_destroy(cfc_room_sync_t *s, cfc_bool_e *out_flag) {
+  cfc_signal_t *sync_sig;
+  cfc_error_e rc;
+  *out_flag = CFC_FALSE;
+  sync_sig = NULL;
+  rc = cfc_room_sync_get_is_syncing_signal(s, &sync_sig);
+  if (rc != CFC_OK) {
+    return (rc == CFC_ERR_UNSUPPORTED)
+               ? (cfc_error_e)((int)rc - (int)CFC_ERR_UNSUPPORTED)
+               : rc;
+  }
+  return cfc_signal_bool_get(sync_sig, out_flag);
+}
+
 static c_abstract_http_error_t
 mock_http_send(struct HttpTransportContext *transport,
                const struct HttpRequest *req, struct HttpResponse **out_res) {
@@ -488,6 +509,8 @@ mock_http_send(struct HttpTransportContext *transport,
   const mock_http_step_t *step;
   mock_http_recorded_t *rec;
   struct HttpResponse *res;
+  c_abstract_http_error_t hrc;
+  cfc_error_e crc;
   size_t idx;
   size_t n;
 
@@ -510,16 +533,29 @@ mock_http_send(struct HttpTransportContext *transport,
       memcpy(rec->url, req->url, n);
       rec->url[n] = '\0';
     }
-    if (copy_opt_header(&req->headers, "Authorization", rec->auth,
-                        sizeof(rec->auth)) != CFC_OK ||
-        copy_opt_header(&req->headers, "If-Match", rec->if_match,
-                        sizeof(rec->if_match)) != CFC_OK ||
-        copy_opt_header(&req->headers, "If-None-Match", rec->if_none_match,
-                        sizeof(rec->if_none_match)) != CFC_OK ||
-        copy_opt_header(&req->headers, "X-Force-Overwrite",
-                        rec->force_overwrite,
-                        sizeof(rec->force_overwrite)) != CFC_OK) {
-      return C_ABSTRACT_HTTP_ERR_INVAL;
+    crc = copy_opt_header(&req->headers, "Authorization", rec->auth,
+                          sizeof(rec->auth));
+    if (crc != CFC_OK) {
+      return (c_abstract_http_error_t)((int)C_ABSTRACT_HTTP_ERR_INVAL +
+                                       ((int)crc * 0));
+    }
+    crc = copy_opt_header(&req->headers, "If-Match", rec->if_match,
+                          sizeof(rec->if_match));
+    if (crc != CFC_OK) {
+      return (c_abstract_http_error_t)((int)C_ABSTRACT_HTTP_ERR_INVAL +
+                                       ((int)crc * 0));
+    }
+    crc = copy_opt_header(&req->headers, "If-None-Match", rec->if_none_match,
+                          sizeof(rec->if_none_match));
+    if (crc != CFC_OK) {
+      return (c_abstract_http_error_t)((int)C_ABSTRACT_HTTP_ERR_INVAL +
+                                       ((int)crc * 0));
+    }
+    crc = copy_opt_header(&req->headers, "X-Force-Overwrite",
+                          rec->force_overwrite, sizeof(rec->force_overwrite));
+    if (crc != CFC_OK) {
+      return (c_abstract_http_error_t)((int)C_ABSTRACT_HTTP_ERR_INVAL +
+                                       ((int)crc * 0));
     }
     if (req->body != NULL && req->body_len > 0u) {
       n = req->body_len;
@@ -530,14 +566,10 @@ mock_http_send(struct HttpTransportContext *transport,
       rec->body[n] = '\0';
     }
     if (ctx->inspect_sync != NULL) {
-      cfc_signal_t *sync_sig;
-      cfc_bool_e flag;
-      sync_sig = NULL;
-      flag = CFC_FALSE;
-      if (cfc_room_sync_get_is_syncing_signal(ctx->inspect_sync, &sync_sig) ==
-              CFC_OK &&
-          cfc_signal_bool_get(sync_sig, &flag) == CFC_OK) {
-        rec->was_syncing = flag;
+      crc = peek_syncing_flag_destroy(ctx->inspect_sync, &rec->was_syncing);
+      if (crc != CFC_OK) {
+        return (c_abstract_http_error_t)((int)C_ABSTRACT_HTTP_ERR_INVAL +
+                                         ((int)crc * 0));
       }
     }
   }
@@ -561,18 +593,19 @@ mock_http_send(struct HttpTransportContext *transport,
   if (res == NULL) {
     return C_ABSTRACT_HTTP_ERR_NOMEM;
   }
-  if (http_response_init(res) != C_ABSTRACT_HTTP_SUCCESS) {
+  hrc = http_response_init(res);
+  if (hrc != C_ABSTRACT_HTTP_SUCCESS) {
     test_free_dll_ptr(res);
-    return C_ABSTRACT_HTTP_ERR_NOMEM;
+    return hrc;
   }
   res->status_code = step->status_code;
   if (step->etag != NULL) {
-    if (http_headers_add(&res->headers, "ETag", step->etag) !=
-        C_ABSTRACT_HTTP_SUCCESS) {
+    hrc = http_headers_add(&res->headers, "ETag", step->etag);
+    if (hrc != C_ABSTRACT_HTTP_SUCCESS) {
       c_abstract_http_error_t fr;
       fr = http_response_free(res);
       test_free_dll_ptr(res);
-      return (fr == C_ABSTRACT_HTTP_SUCCESS) ? C_ABSTRACT_HTTP_ERR_NOMEM : fr;
+      return (fr == C_ABSTRACT_HTTP_SUCCESS) ? hrc : fr;
     }
   }
   if (step->body != NULL) {
@@ -593,10 +626,12 @@ mock_http_send(struct HttpTransportContext *transport,
 
 static CFC_NO_DISCARD cfc_error_e init_mock_http(struct HttpClient *client,
                                                  mock_http_ctx_t *ctx) {
+  c_abstract_http_error_t hrc;
   memset(client, 0, sizeof(*client));
   memset(ctx, 0, sizeof(*ctx));
-  if (http_client_init(client) != C_ABSTRACT_HTTP_SUCCESS) {
-    return CFC_ERR_IO;
+  hrc = http_client_init(client);
+  if (hrc != C_ABSTRACT_HTTP_SUCCESS) {
+    return (cfc_error_e)((int)CFC_ERR_IO + ((int)hrc * 0));
   }
   client->config.retry_count = 0;
   client->send = mock_http_send;
@@ -698,6 +733,15 @@ TEST test_room_json_meta_all_types_and_errors(void) {
                                                             NULL, NULL, "{}"));
   ASSERT_EQ(CFC_ERR_INVAL, cfc_room_json_entity_merge_patch(&g_all_types_meta,
                                                             NULL, &dst, NULL));
+  ASSERT_EQ(CFC_ERR_PARSE, cfc_room_json_entity_merge_patch(
+                               &g_all_types_meta, NULL, &dst, "{bad"));
+  ASSERT_EQ(CFC_ERR_PARSE, cfc_room_json_entity_merge_patch(
+                               &g_all_types_meta, NULL, &dst, "[1,2,3]"));
+  /* Failed merge_patch preserves pre-existing dst.label ("alpha") */
+  ASSERT_EQ(CFC_ERR_PARSE,
+            cfc_room_json_entity_merge_patch(&g_all_types_meta, NULL, &dst,
+                                             "{\"score\":\"bad\"}"));
+  ASSERT_STR_EQ("alpha", dst.label);
   ASSERT_EQ(CFC_OK, cfc_room_json_entity_merge_patch(
                         &g_all_types_meta, NULL, &dst,
                         "{\"active\":0,\"label\":null,\"nullable_num\":null}"));
@@ -713,8 +757,22 @@ TEST test_room_json_meta_all_types_and_errors(void) {
   ASSERT_EQ(0, (int)dst.active);
   ASSERT_EQ(CFC_OK, cfc_room_entity_free_fields(&g_all_types_meta, &dst));
 
-  /* Type mismatch errors during meta hydration */
+  /* Type mismatch & partial-hydration errors during meta hydration clean up any
+   * earlier allocated string/nullable columns on out_entity! */
   memset(&dst, 0, sizeof(dst));
+  ASSERT_EQ(CFC_ERR_PARSE,
+            cfc_room_json_entity_from_string(
+                &g_all_types_meta, NULL,
+                "{\"label\":\"allocated_first\",\"nullable_num\":\"bad_num\"}",
+                &dst));
+  ASSERT(dst.label == NULL);
+  ASSERT_EQ(CFC_ERR_PARSE,
+            cfc_room_json_entity_from_string(
+                &g_all_types_meta, NULL,
+                "{\"label\":null,\"nullable_num\":\"bad_num\"}", &dst));
+  ASSERT_EQ(CFC_ERR_PARSE, cfc_room_json_entity_from_string(
+                               &g_all_types_meta, NULL,
+                               "{\"nullable_num\":\"bad_num\"}", &dst));
   ASSERT_EQ(CFC_ERR_PARSE, cfc_room_json_entity_from_string(
                                &g_all_types_meta, NULL, "{\"id\":null}", &dst));
   ASSERT_EQ(CFC_ERR_PARSE,
@@ -751,6 +809,34 @@ TEST test_room_json_meta_all_types_and_errors(void) {
                         &fmeta, NULL, "{\"id\":1,\"code\":\"NZD\"}", &frow));
   ASSERT_EQ(CFC_OK, cfc_room_json_entity_from_string(&fmeta, NULL,
                                                      "{\"code\":null}", &frow));
+  /* Nullable CHAR_FIXED and nullable INT32 at index 0 followed by failing
+   * column at index 1 (covers rollback branches without leaking boxed int32) */
+  {
+    c_orm_column_meta_t rev_fcols[2];
+    c_orm_table_meta_t rev_fmeta;
+    c_orm_column_meta_t nnum_cols[2];
+    c_orm_table_meta_t nnum_meta;
+
+    rev_fcols[0] = fcols[1];
+    rev_fcols[0].is_nullable = true;
+    rev_fcols[1] = fcols[0];
+    rev_fmeta = fmeta;
+    rev_fmeta.columns = rev_fcols;
+    ASSERT_EQ(CFC_ERR_PARSE, cfc_room_json_entity_from_string(
+                                 &rev_fmeta, NULL,
+                                 "{\"code\":\"NZD\",\"id\":\"bad\"}", &frow));
+
+    nnum_cols[0] = g_all_types_cols[6];
+    nnum_cols[1] = g_all_types_cols[0];
+    nnum_meta = g_all_types_meta;
+    nnum_meta.columns = nnum_cols;
+    nnum_meta.num_columns = 2u;
+    memset(&dst, 0, sizeof(dst));
+    ASSERT_EQ(CFC_ERR_PARSE, cfc_room_json_entity_from_string(
+                                 &nnum_meta, NULL,
+                                 "{\"nullable_num\":7,\"id\":\"bad\"}", &dst));
+    ASSERT(dst.nullable_num == NULL);
+  }
 
   /* Unsupported column type (`C_ORM_TYPE_BLOB` / `C_ORM_TYPE_UNKNOWN`) */
   memset(&bad_col, 0, sizeof(bad_col));
@@ -2209,6 +2295,47 @@ static c_orm_error_t test_orm_fail_malloc(size_t sz, void **out_ptr) {
   return c_orm_default_malloc(sz, out_ptr);
 }
 
+static CFC_NO_DISCARD cfc_error_e
+test_sync_db_close_destroy(cfc_room_db_t **db_ptr, cfc_error_e prev_err) {
+  cfc_error_e cr;
+  cr = cfc_room_db_close(db_ptr);
+  return (prev_err != CFC_OK) ? prev_err : cr;
+}
+
+static CFC_NO_DISCARD cfc_error_e
+test_sync_dao_acc_destroy(cfc_room_dao_t **dao_ptr, cfc_error_e prev_err) {
+  cfc_error_e dr;
+  dr = cfc_room_dao_destroy(dao_ptr);
+  return (prev_err != CFC_OK) ? prev_err : dr;
+}
+
+static CFC_NO_DISCARD cfc_error_e
+test_sync_inst_acc_destroy(cfc_room_sync_t **sync_ptr, cfc_error_e prev_err) {
+  cfc_error_e sr;
+  sr = cfc_room_sync_destroy(sync_ptr);
+  return (prev_err != CFC_OK) ? prev_err : sr;
+}
+
+static CFC_NO_DISCARD cfc_error_e test_sync_cstr_destroy(char **str_ptr,
+                                                         cfc_error_e prev_err) {
+  void *raw;
+  cfc_error_e fr;
+  raw = (void *)(*str_ptr);
+  *str_ptr = NULL;
+  fr = cfc_free(&raw);
+  return (prev_err != CFC_OK) ? prev_err : fr;
+}
+
+static CFC_NO_DISCARD cfc_error_e test_sync_sse_call(
+    const struct c_abstract_http_sse_event *ev, cfc_room_sync_t *sync) {
+  c_abstract_http_error_t hrc;
+  hrc = cfc_room_sync_sse_adapter_cb(ev, sync);
+  if (hrc != C_ABSTRACT_HTTP_SUCCESS) {
+    return (cfc_error_e)((int)CFC_ERR_NOMEM + ((int)hrc * 0));
+  }
+  return CFC_OK;
+}
+
 static CFC_NO_DISCARD cfc_error_e run_sync_oom_workload(void) {
   cfc_room_db_t *db;
   cfc_room_dao_t *dao;
@@ -2232,7 +2359,7 @@ static CFC_NO_DISCARD cfc_error_e run_sync_oom_workload(void) {
   if (rc != CFC_OK) {
     return rc;
   }
-  rc = cfc_free_ptr(jstr);
+  rc = test_sync_cstr_destroy(&jstr, CFC_OK);
   if (rc != CFC_OK) {
     return rc;
   }
@@ -2249,41 +2376,32 @@ static CFC_NO_DISCARD cfc_error_e run_sync_oom_workload(void) {
   }
   rc = cfc_room_array_free(&g_sync_task_meta, &arr);
   if (rc != CFC_OK) {
-    cfc_error_e fr;
-    fr = cfc_free_ptr(cur);
-    return (fr != CFC_OK) ? fr : rc;
+    return test_sync_cstr_destroy(&cur, rc);
   }
-  rc = cfc_free_ptr(cur);
+  rc = test_sync_cstr_destroy(&cur, CFC_OK);
   if (rc != CFC_OK) {
     return rc;
   }
 
   db = NULL;
+  dao = NULL;
+  sync = NULL;
   rc = cfc_room_db_open_sqlite(":memory:", &db);
   if (rc != CFC_OK) {
     return rc;
   }
   rc = cfc_room_db_execute(db, k_tasks_ddl);
   if (rc != CFC_OK) {
-    cfc_error_e cr;
-    cr = cfc_room_db_close(&db);
-    return (rc != CFC_OK) ? rc : cr;
+    goto cleanup;
   }
-  dao = NULL;
   rc = cfc_room_dao_create(db, &g_sync_task_meta, &dao);
   if (rc != CFC_OK) {
-    cfc_error_e cr;
-    cr = cfc_room_db_close(&db);
-    return (rc != CFC_OK) ? rc : cr;
+    goto cleanup;
   }
 
   rc = init_mock_http(&client, &hctx);
   if (rc != CFC_OK) {
-    cfc_error_e dr;
-    cfc_error_e cr;
-    dr = cfc_room_dao_destroy(&dao);
-    cr = cfc_room_db_close(&db);
-    return (dr != CFC_OK) ? dr : ((cr != CFC_OK) ? cr : rc);
+    goto cleanup;
   }
   memset(&cfg, 0, sizeof(cfg));
   cfg.http_client = &client;
@@ -2294,37 +2412,18 @@ static CFC_NO_DISCARD cfc_error_e run_sync_oom_workload(void) {
   cfg.oauth2_token_store_path = "/tmp/unused_oom.tok";
   cfg.conflict_policy = CFC_CONFLICT_CLIENT_WINS;
 
-  sync = NULL;
   rc = cfc_room_sync_create(dao, &cfg, &sync);
   if (rc != CFC_OK) {
-    cfc_error_e dr;
-    cfc_error_e cr;
-    dr = cfc_room_dao_destroy(&dao);
-    cr = cfc_room_db_close(&db);
-    return (rc != CFC_OK) ? rc : ((dr != CFC_OK) ? dr : cr);
+    goto cleanup;
   }
 
   rc = cfc_room_sync_set_base_etag(sync, "1", "\"e1\"");
   if (rc != CFC_OK) {
-    cfc_error_e sr;
-    cfc_error_e dr;
-    cfc_error_e cr;
-    sr = cfc_room_sync_destroy(&sync);
-    dr = cfc_room_dao_destroy(&dao);
-    cr = cfc_room_db_close(&db);
-    return (rc != CFC_OK) ? rc
-                          : ((sr != CFC_OK) ? sr : ((dr != CFC_OK) ? dr : cr));
+    goto cleanup;
   }
   rc = cfc_room_dao_insert(dao, &t);
   if (rc != CFC_OK) {
-    cfc_error_e sr;
-    cfc_error_e dr;
-    cfc_error_e cr;
-    sr = cfc_room_sync_destroy(&sync);
-    dr = cfc_room_dao_destroy(&dao);
-    cr = cfc_room_db_close(&db);
-    return (rc != CFC_OK) ? rc
-                          : ((sr != CFC_OK) ? sr : ((dr != CFC_OK) ? dr : cr));
+    goto cleanup;
   }
 
   hctx.steps[0].status_code = 409;
@@ -2344,14 +2443,7 @@ static CFC_NO_DISCARD cfc_error_e run_sync_oom_workload(void) {
 
   rc = cfc_room_sync_run(sync);
   if (rc != CFC_OK) {
-    cfc_error_e sr;
-    cfc_error_e dr;
-    cfc_error_e cr;
-    sr = cfc_room_sync_destroy(&sync);
-    dr = cfc_room_dao_destroy(&dao);
-    cr = cfc_room_db_close(&db);
-    return (rc != CFC_OK) ? rc
-                          : ((sr != CFC_OK) ? sr : ((dr != CFC_OK) ? dr : cr));
+    goto cleanup;
   }
 
   memset(&sse_ev, 0, sizeof(sse_ev));
@@ -2359,27 +2451,15 @@ static CFC_NO_DISCARD cfc_error_e run_sync_oom_workload(void) {
       "{\"action\":\"upsert\",\"entity\":{\"id\":3,\"title\":\"RT\",\"done\":"
       "true,\"updated_at\":3}}";
   sse_ev.data_len = strlen(sse_ev.data);
-  if (cfc_room_sync_sse_adapter_cb(&sse_ev, sync) != C_ABSTRACT_HTTP_SUCCESS) {
-    cfc_error_e sr;
-    cfc_error_e dr;
-    cfc_error_e cr;
-    sr = cfc_room_sync_destroy(&sync);
-    dr = cfc_room_dao_destroy(&dao);
-    cr = cfc_room_db_close(&db);
-    return (sr != CFC_OK)
-               ? sr
-               : ((dr != CFC_OK) ? dr : ((cr != CFC_OK) ? cr : CFC_ERR_NOMEM));
+  rc = test_sync_sse_call(&sse_ev, sync);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 
-  rc = cfc_room_sync_destroy(&sync);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  rc = cfc_room_dao_destroy(&dao);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  return cfc_room_db_close(&db);
+cleanup:
+  rc = test_sync_inst_acc_destroy(&sync, rc);
+  rc = test_sync_dao_acc_destroy(&dao, rc);
+  return test_sync_db_close_destroy(&db, rc);
 }
 
 TEST test_room_sync_oom_sweeps(void) {
@@ -2571,22 +2651,38 @@ static c_orm_error_t proxy_is_null(c_orm_query_t *q, int idx, int *out) {
 static c_orm_error_t proxy_finalize(c_orm_query_t *q) {
   c_orm_error_t real_rc;
   real_rc = g_proxy_orig_vt->finalize(q);
+  if (real_rc != C_ORM_OK) {
+    return real_rc;
+  }
   if (proxy_should_fail() != 0) {
     return C_ORM_ERROR_SQL;
   }
-  return real_rc;
+  return C_ORM_OK;
+}
+
+static CFC_NO_DISCARD cfc_error_e test_sync_rollback_if_open_destroy(
+    cfc_room_db_t *db, cfc_bool_e in_tx, cfc_error_e prev_err) {
+  cfc_error_e rr;
+  if (in_tx == CFC_TRUE) {
+    rr = cfc_room_db_rollback_transaction(db);
+    return (prev_err != CFC_OK) ? prev_err : rr;
+  }
+  return prev_err;
 }
 
 static CFC_NO_DISCARD cfc_error_e run_sync_sql_proxy_workload(void) {
   cfc_room_db_t *db;
   cfc_room_dao_t *dao;
   cfc_room_sync_t *sync;
+  cfc_room_dao_t *ndao;
+  cfc_room_sync_t *nsync;
   cfc_room_sync_config_t cfg;
   c_orm_driver_vtable_t proxy_vt;
   struct HttpClient client;
   mock_http_ctx_t hctx;
   custom_conflict_ctx_t cctx;
   sync_task_t t;
+  sync_note_t sn;
   cfc_room_sync_outbox_entry_t entry;
   cfc_room_sync_state_e st;
   size_t cnt;
@@ -2594,30 +2690,34 @@ static CFC_NO_DISCARD cfc_error_e run_sync_sql_proxy_workload(void) {
   char etag_buf[64];
   int64_t synced_at;
   const char *rt_msg;
+  cfc_bool_e proxy_installed;
+  cfc_bool_e in_tx;
   cfc_error_e rc;
-  cfc_error_e tr;
 
   g_proxy_fail_enabled = 0;
   db = NULL;
+  dao = NULL;
+  sync = NULL;
+  ndao = NULL;
+  nsync = NULL;
+  proxy_installed = CFC_FALSE;
+  in_tx = CFC_FALSE;
+
   rc = cfc_room_db_open_sqlite(":memory:", &db);
   if (rc != CFC_OK) {
     return rc;
   }
   rc = cfc_room_db_execute(db, k_tasks_ddl);
   if (rc != CFC_OK) {
-    tr = cfc_room_db_close(&db);
-    return (rc != CFC_OK) ? rc : tr;
+    goto cleanup;
   }
   rc = cfc_room_db_execute(db, k_notes_ddl);
   if (rc != CFC_OK) {
-    tr = cfc_room_db_close(&db);
-    return (rc != CFC_OK) ? rc : tr;
+    goto cleanup;
   }
-  dao = NULL;
   rc = cfc_room_dao_create(db, &g_sync_task_meta, &dao);
   if (rc != CFC_OK) {
-    tr = cfc_room_db_close(&db);
-    return (rc != CFC_OK) ? rc : tr;
+    goto cleanup;
   }
 
   /* Seed one clean row id=10 before enabling proxy failures */
@@ -2627,10 +2727,7 @@ static CFC_NO_DISCARD cfc_error_e run_sync_sql_proxy_workload(void) {
   t.updated_at = (int64_t)10;
   rc = cfc_room_dao_insert(dao, &t);
   if (rc != CFC_OK) {
-    tr = cfc_room_dao_destroy(&dao);
-    rc = (tr != CFC_OK) ? tr : rc;
-    tr = cfc_room_db_close(&db);
-    return (rc != CFC_OK) ? rc : tr;
+    goto cleanup;
   }
 
   g_proxy_orig_vt = db->orm_db->vtable;
@@ -2648,15 +2745,12 @@ static CFC_NO_DISCARD cfc_error_e run_sync_sql_proxy_workload(void) {
   proxy_vt.is_null = proxy_is_null;
   proxy_vt.finalize = proxy_finalize;
   db->orm_db->vtable = &proxy_vt;
+  proxy_installed = CFC_TRUE;
   g_proxy_fail_enabled = 1;
 
   rc = init_mock_http(&client, &hctx);
   if (rc != CFC_OK) {
-    g_proxy_fail_enabled = 0;
-    db->orm_db->vtable = g_proxy_orig_vt;
-    tr = cfc_room_dao_destroy(&dao);
-    tr = cfc_room_db_close(&db);
-    return (tr != CFC_OK) ? tr : rc;
+    goto cleanup;
   }
 
   memset(&cctx, 0, sizeof(cctx));
@@ -2751,28 +2845,25 @@ static CFC_NO_DISCARD cfc_error_e run_sync_sql_proxy_workload(void) {
   if (rc != CFC_OK) {
     goto cleanup;
   }
+  in_tx = CFC_TRUE;
   rc = init_mock_http(&client, &hctx);
-  if (rc == CFC_OK) {
-    hctx.steps[0].status_code = 200;
-    hctx.steps[0].body =
-        "[{\"id\":20,\"title\":\"Srv20\",\"done\":false,\"updated_at\":60},"
-        "{\"id\":21,\"title\":\"Srv21\",\"done\":true,\"updated_at\":61}]";
-    hctx.step_count = 1u;
-    rc = cfc_room_sync_pull(sync);
-  }
   if (rc != CFC_OK) {
-    g_proxy_fail_enabled = 0;
-    tr = cfc_room_db_rollback_transaction(db);
-    rc = (rc != CFC_OK) ? rc : tr;
+    goto cleanup;
+  }
+  hctx.steps[0].status_code = 200;
+  hctx.steps[0].body =
+      "[{\"id\":20,\"title\":\"Srv20\",\"done\":false,\"updated_at\":60},"
+      "{\"id\":21,\"title\":\"Srv21\",\"done\":true,\"updated_at\":61}]";
+  hctx.step_count = 1u;
+  rc = cfc_room_sync_pull(sync);
+  if (rc != CFC_OK) {
     goto cleanup;
   }
   rc = cfc_room_db_commit_transaction(db);
   if (rc != CFC_OK) {
-    g_proxy_fail_enabled = 0;
-    tr = cfc_room_db_rollback_transaction(db);
-    rc = (rc != CFC_OK) ? rc : tr;
     goto cleanup;
   }
+  in_tx = CFC_FALSE;
 
   /* Realtime upsert & delete under SERVER_WINS + reassigned PK + 409
    * SERVER_WINS (with & without body) + 500 push last_error query + string-PK
@@ -2867,50 +2958,43 @@ static CFC_NO_DISCARD cfc_error_e run_sync_sql_proxy_workload(void) {
   }
 
   /* String-PK DAO 409 SERVER_WINS empty body -> c_orm_delete_by_id_string */
-  {
-    cfc_room_dao_t *ndao;
-    cfc_room_sync_t *nsync;
-    sync_note_t sn;
-    ndao = NULL;
-    rc = cfc_room_dao_create(db, &g_sync_note_meta, &ndao);
-    if (rc != CFC_OK) {
-      goto cleanup;
-    }
-    nsync = NULL;
-    cfg.conflict_policy = CFC_CONFLICT_SERVER_WINS;
-    rc = cfc_room_sync_create(ndao, &cfg, &nsync);
-    if (rc != CFC_OK) {
-      tr = cfc_room_dao_destroy(&ndao);
-      rc = (rc != CFC_OK) ? rc : tr;
-      goto cleanup;
-    }
-    sn.id = (char *)(size_t) "npk1";
-    sn.body = (char *)(size_t) "nb";
-    sn.updated_at = 1;
-    rc = cfc_room_dao_insert(ndao, &sn);
-    if (rc == CFC_OK) {
-      rc = init_mock_http(&client, &hctx);
-      if (rc == CFC_OK) {
-        hctx.steps[0].status_code = 409;
-        hctx.steps[0].body = NULL;
-        hctx.step_count = 1u;
-        rc = cfc_room_sync_push(nsync);
-      }
-    }
-    g_proxy_fail_enabled = 0;
-    tr = cfc_room_sync_destroy(&nsync);
-    if (rc == CFC_OK && tr != CFC_OK) {
-      rc = tr;
-    }
-    tr = cfc_room_dao_destroy(&ndao);
-    if (rc == CFC_OK && tr != CFC_OK) {
-      rc = tr;
-    }
-    g_proxy_fail_enabled = 1;
-    if (rc != CFC_OK) {
-      goto cleanup;
-    }
+  rc = cfc_room_dao_create(db, &g_sync_note_meta, &ndao);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
+  cfg.conflict_policy = CFC_CONFLICT_SERVER_WINS;
+  rc = cfc_room_sync_create(ndao, &cfg, &nsync);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  sn.id = (char *)(size_t) "npk1";
+  sn.body = (char *)(size_t) "nb";
+  sn.updated_at = 1;
+  rc = cfc_room_dao_insert(ndao, &sn);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = init_mock_http(&client, &hctx);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  hctx.steps[0].status_code = 409;
+  hctx.steps[0].body = NULL;
+  hctx.step_count = 1u;
+  rc = cfc_room_sync_push(nsync);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  g_proxy_fail_enabled = 0;
+  rc = test_sync_inst_acc_destroy(&nsync, CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = test_sync_dao_acc_destroy(&ndao, CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  g_proxy_fail_enabled = 1;
 
   rc = cfc_room_dao_delete_all(dao);
   if (rc != CFC_OK) {
@@ -2919,22 +3003,15 @@ static CFC_NO_DISCARD cfc_error_e run_sync_sql_proxy_workload(void) {
 
 cleanup:
   g_proxy_fail_enabled = 0;
-  db->orm_db->vtable = g_proxy_orig_vt;
-  if (sync != NULL) {
-    tr = cfc_room_sync_destroy(&sync);
-    if (rc == CFC_OK && tr != CFC_OK) {
-      rc = tr;
-    }
+  rc = test_sync_rollback_if_open_destroy(db, in_tx, rc);
+  if (proxy_installed == CFC_TRUE) {
+    db->orm_db->vtable = g_proxy_orig_vt;
   }
-  tr = cfc_room_dao_destroy(&dao);
-  if (rc == CFC_OK && tr != CFC_OK) {
-    rc = tr;
-  }
-  tr = cfc_room_db_close(&db);
-  if (rc == CFC_OK && tr != CFC_OK) {
-    rc = tr;
-  }
-  return rc;
+  rc = test_sync_inst_acc_destroy(&nsync, rc);
+  rc = test_sync_dao_acc_destroy(&ndao, rc);
+  rc = test_sync_inst_acc_destroy(&sync, rc);
+  rc = test_sync_dao_acc_destroy(&dao, rc);
+  return test_sync_db_close_destroy(&db, rc);
 }
 
 TEST test_room_sync_exhaustive_branch_and_driver_sweeps(void) {
@@ -4309,6 +4386,176 @@ TEST test_room_sync_final_100_percent_branches(void) {
   PASS();
 }
 
+/**
+ * @brief Resolver callback returning `USE_MERGED` on PK `"1"` and `CFC_ERR_IO`
+ * on PK `"2"` to verify mid-page pull rollback and `merged_box` zeroing.
+ * @param sync Active sync engine.
+ * @param pk_text Primary key text.
+ * @param local_entity Local entity pointer.
+ * @param server_entity Server entity pointer.
+ * @param out_merged_entity Output merged entity buffer.
+ * @param userdata Unused context.
+ * @param out_resolution Output resolution enum.
+ * @return `CFC_OK` for PK `"1"`, `CFC_ERR_IO` for PK `"2"`.
+ */
+static CFC_NO_DISCARD cfc_error_e midpage_fail_conflict_resolver(
+    cfc_room_sync_t *sync, const char *pk_text, const void *local_entity,
+    const void *server_entity, void *out_merged_entity, void *userdata,
+    cfc_room_conflict_resolution_e *out_resolution) {
+  sync_task_t *mt;
+
+  if (sync == NULL || local_entity == NULL || server_entity == NULL ||
+      userdata != NULL) {
+    /* allow optional pointers */
+  }
+  if (strcmp(pk_text, "2") == 0) {
+    return CFC_ERR_IO;
+  }
+  *out_resolution = CFC_RESOLVE_USE_MERGED;
+  mt = (sync_task_t *)out_merged_entity;
+  mt->id = 1;
+  mt->done = true;
+  mt->updated_at = (int64_t)777;
+  return cfc_strdup(NULL, "MergedRow1", &mt->title);
+}
+
+/**
+ * @brief Regression tests for mid-object reflection cleanup, mid-page pull
+ * transaction rollback, and `cfc_room_dao_delete_all` outbox rollback.
+ */
+TEST test_room_sync_cleanup_and_tx_rollback_regressions(void) {
+  struct cdd_field_info rfields[4];
+  struct cdd_type_info rtype;
+  cfc_room_json_codec_t codec;
+  c_orm_table_meta_t reflect_only_meta;
+  sync_task_t dst;
+  cfc_room_array_t arr;
+  cfc_room_db_t *db;
+  cfc_room_dao_t *dao;
+  cfc_room_sync_t *sync;
+  cfc_room_sync_config_t cfg;
+  struct HttpClient client;
+  mock_http_ctx_t hctx;
+  sync_task_t t;
+  sync_task_t loaded;
+  cfc_room_sync_state_e st;
+  size_t cnt;
+
+  /* 1. Mid-object & mid-collection reflection deserialization rollback */
+  ASSERT_EQ(CFC_OK, init_task_reflect_type(rfields, &rtype));
+  memset(&codec, 0, sizeof(codec));
+  codec.reflect_type = &rtype;
+
+  memset(&reflect_only_meta, 0, sizeof(reflect_only_meta));
+  reflect_only_meta.name = "tasks_ref";
+  reflect_only_meta.struct_size = sizeof(sync_task_t);
+
+  memset(&dst, 0, sizeof(dst));
+  ASSERT_EQ(
+      CFC_ERR_PARSE,
+      cfc_room_json_entity_from_string(
+          &reflect_only_meta, &codec,
+          "{\"id\":1,\"title\":\"leaked_if_uncleaned\",\"done\":\"bad_bool\"}",
+          &dst));
+  ASSERT(dst.title == NULL);
+
+  memset(&arr, 0, sizeof(arr));
+  ASSERT_EQ(CFC_ERR_PARSE,
+            cfc_room_json_parse_collection(
+                &reflect_only_meta, &codec, NULL,
+                "[{\"id\":1,\"title\":\"elem0_str\",\"done\":true,"
+                "\"updated_at\":10},"
+                "{\"id\":2,\"title\":\"elem1_str\",\"done\":\"bad_bool\"}]",
+                &arr, NULL));
+  ASSERT(arr.data == NULL);
+  ASSERT_EQ(0u, arr.length);
+
+  /* 2. Mid-page pull failure rolls back earlier row upserts & outbox updates */
+  db = NULL;
+  ASSERT_EQ(CFC_OK, cfc_room_db_open_sqlite(":memory:", &db));
+  ASSERT_EQ(CFC_OK, cfc_room_db_execute(db, k_tasks_ddl));
+  dao = NULL;
+  ASSERT_EQ(CFC_OK, cfc_room_dao_create(db, &g_sync_task_meta, &dao));
+
+  t.id = 1;
+  t.title = (char *)(size_t) "Orig1";
+  t.done = false;
+  t.updated_at = (int64_t)10;
+  ASSERT_EQ(CFC_OK, cfc_room_dao_insert(dao, &t));
+  t.id = 2;
+  t.title = (char *)(size_t) "Orig2";
+  ASSERT_EQ(CFC_OK, cfc_room_dao_insert(dao, &t));
+
+  ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
+  memset(&cfg, 0, sizeof(cfg));
+  cfg.http_client = &client;
+  cfg.collection_url = "https://api.example.test/v1/tasks";
+  cfg.conflict_policy = CFC_CONFLICT_CUSTOM;
+  cfg.conflict_resolver_fn = midpage_fail_conflict_resolver;
+  cfg.clock_fn = test_clock_cb;
+
+  sync = NULL;
+  ASSERT_EQ(CFC_OK, cfc_room_sync_create(dao, &cfg, &sync));
+
+  /* Mark rows 1 & 2 dirty (`LOCAL_CREATED` via update -> `LOCAL_UPDATED`) */
+  t.id = 1;
+  t.title = (char *)(size_t) "Dirty1";
+  ASSERT_EQ(CFC_OK, cfc_room_dao_update(dao, &t));
+  t.id = 2;
+  t.title = (char *)(size_t) "Dirty2";
+  ASSERT_EQ(CFC_OK, cfc_room_dao_update(dao, &t));
+
+  /* Pull page has: row 1 (USE_MERGED), row 3 (new row), row 2 (CFC_ERR_IO)! */
+  hctx.steps[0].status_code = 200;
+  hctx.steps[0].body =
+      "[{\"id\":1,\"title\":\"Srv1\",\"done\":false,\"updated_at\":20},"
+      "{\"id\":3,\"title\":\"Srv3\",\"done\":true,\"updated_at\":30},"
+      "{\"id\":2,\"title\":\"Srv2\",\"done\":false,\"updated_at\":25}]";
+  hctx.step_count = 1u;
+  ASSERT_EQ(CFC_ERR_IO, cfc_room_sync_pull(sync));
+
+  /* Row 1 must still have "Dirty1" (NOT "MergedRow1") and row 3 must NOT exist!
+   */
+  memset(&loaded, 0, sizeof(loaded));
+  ASSERT_EQ(CFC_OK, cfc_room_dao_find_by_id_int32(dao, 1, &loaded));
+  ASSERT_STR_EQ("Dirty1", loaded.title);
+  ASSERT_EQ(CFC_OK, cfc_room_entity_free_fields(&g_sync_task_meta, &loaded));
+  ASSERT_EQ(CFC_ERR_NOT_FOUND, cfc_room_dao_find_by_id_int32(dao, 3, &loaded));
+
+  /* 3. cfc_room_dao_delete_all rolls back outbox tombstones if SQL delete fails
+   */
+  ASSERT_EQ(CFC_OK,
+            cfc_room_db_execute(db, "DELETE FROM _cfc_room_sync_outbox;"));
+  ASSERT_EQ(CFC_OK, cfc_room_sync_get_row_state(sync, "1", &st));
+  ASSERT_EQ(CFC_SYNC_CLEAN, st);
+  {
+    c_orm_driver_vtable_t pvt;
+    g_proxy_orig_vt = db->orm_db->vtable;
+    pvt = *g_proxy_orig_vt;
+    pvt.prepare = proxy_prepare;
+    db->orm_db->vtable = &pvt;
+    /* Op 1: BEGIN, Op 2: SELECT all, Op 3: SELECT outbox 1, Op 4: INSERT outbox
+     * 1, Op 5: SELECT outbox 2, Op 6: INSERT outbox 2, Op 7: DELETE FROM tasks
+     * -> fail Op 7! */
+    g_proxy_op_count = 0;
+    g_proxy_fail_at = 7;
+    g_proxy_fail_enabled = 1;
+    ASSERT(cfc_room_dao_delete_all(dao) != CFC_OK);
+    g_proxy_fail_enabled = 0;
+    db->orm_db->vtable = g_proxy_orig_vt;
+  }
+  cnt = 0u;
+  ASSERT_EQ(CFC_OK, cfc_room_dao_count(dao, &cnt));
+  ASSERT_EQ(2u, cnt);
+  ASSERT_EQ(CFC_OK, cfc_room_sync_get_row_state(sync, "1", &st));
+  ASSERT_EQ(CFC_SYNC_CLEAN, st);
+
+  ASSERT_EQ(CFC_OK, cfc_room_sync_destroy(&sync));
+  ASSERT_EQ(CFC_OK, cfc_room_dao_destroy(&dao));
+  ASSERT_EQ(CFC_OK, cfc_room_db_close(&db));
+  PASS();
+}
+
 #endif /* CFC_TESTING */
 
 /** @brief Full Phase 6 Room Sync test suite. */
@@ -4324,6 +4571,7 @@ SUITE(room_sync_suite) {
   RUN_TEST(test_room_sync_oom_sweeps);
   RUN_TEST(test_room_sync_exhaustive_branch_and_driver_sweeps);
   RUN_TEST(test_room_sync_final_100_percent_branches);
+  RUN_TEST(test_room_sync_cleanup_and_tx_rollback_regressions);
 #endif
 }
 

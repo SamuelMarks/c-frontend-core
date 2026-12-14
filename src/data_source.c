@@ -8,6 +8,9 @@
 #include <string.h>
 #include "cfc/data_source.h"
 #include "cfc/string_safe.h"
+#ifndef CFC_NO_SIGNALS
+#include "signals_internal.h"
+#endif
 /* clang-format on */
 
 /**
@@ -41,10 +44,19 @@ struct cfc_data_source {
   cfc_data_source_apply_filter_fn apply_filter_fn;
   /** @brief Opaque user context forwarded to `apply_filter_fn`. */
   void *apply_filter_userdata;
-  /** @brief Tracks whether `notify_loaded`/`notify_error` ran during
+  /** @brief Generation counter incremented on each tentative sort swap. */
+  uint32_t sort_gen;
+  /** @brief Generation counter incremented on each tentative filter swap. */
+  uint32_t filter_gen;
+  /** @brief Tracks whether an error state was already emitted inside
    * `fetch_page`. */
-  cfc_bool_e notified_in_fetch;
-#ifndef CFC_NO_SIGNALS
+  cfc_bool_e emitted_err_in_fetch;
+  /** @brief Optional custom page payload destructor callback. */
+  cfc_destructor_fn data_destructor_fn;
+#ifdef CFC_NO_SIGNALS
+  /** @brief Active retained `page_data` pointer in signal-free builds. */
+  void *current_data;
+#else
   /** @brief Owned `CFC_SIGNAL_TYPE_POINTER` signal emitting `&ds->state`. */
   cfc_signal_t *state_signal;
   /** @brief Owned `CFC_SIGNAL_TYPE_POINTER` signal emitting `page_data`. */
@@ -77,13 +89,14 @@ static CFC_NO_DISCARD cfc_error_e cfc_ds_err_acc_destroy(cfc_error_e next_err,
  */
 static CFC_NO_DISCARD cfc_error_e cfc_ds_free_acc_destroy(
     const cfc_allocator_t *alloc, void **ptr, cfc_error_e prev_err) {
-  cfc_error_e rc;
+  void *raw;
 
-  if (*ptr == NULL) {
+  raw = *ptr;
+  *ptr = NULL;
+  if (raw == NULL) {
     return prev_err;
   }
-  rc = cfc_alloc_free(alloc, ptr);
-  return cfc_ds_err_acc_destroy(rc, prev_err);
+  return cfc_ds_err_acc_destroy(cfc_alloc_free_ptr(alloc, raw), prev_err);
 }
 
 /**
@@ -244,34 +257,62 @@ cfc_ds_emit_state_destroy(cfc_data_source_t *ds, cfc_error_e prev_err) {
   return cfc_ds_err_acc_destroy(cfc_ds_emit_state(ds), prev_err);
 }
 
+#ifndef CFC_NO_SIGNALS
+/**
+ * @brief Wraps `cfc_signal_set_adopt` so callers can inspect `*out_adopted`
+ * before percolating errors.
+ * @param sig Non-NULL data signal handle.
+ * @param val Candidate payload.
+ * @param out_adopted Non-NULL output receiving adoption flag.
+ * @return `CFC_OK` on success, or percolated signal error.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_ds_sig_adopt_destroy(
+    cfc_signal_t *sig, cfc_signal_payload_u val, cfc_bool_e *out_adopted) {
+  return cfc_signal_set_adopt(sig, val, out_adopted);
+}
+#endif
+
 /**
  * @brief Publishes `page_data` to `ds->data_signal` and optional
- * `ds->bound_data_signal`.
+ * `ds->bound_data_signal` (or retains/destroys directly in signal-free builds).
  * @param ds Non-NULL data source handle.
  * @param page_data Loaded page pointer (may be NULL).
- * @return `CFC_OK` on success, or percolated signal propagation error.
+ * @param out_adopted Non-NULL output set to `CFC_TRUE` once `page_data` has
+ * replaced the active data snapshot.
+ * @return `CFC_OK` on success, or percolated signal/destructor error.
  */
-static CFC_NO_DISCARD cfc_error_e cfc_ds_emit_data(cfc_data_source_t *ds,
-                                                   void *page_data) {
+static CFC_NO_DISCARD cfc_error_e cfc_ds_emit_data_destroy(
+    cfc_data_source_t *ds, void *page_data, cfc_bool_e *out_adopted) {
 #ifdef CFC_NO_SIGNALS
-  int zero_mask;
-  zero_mask = ((int)(ds != NULL) * 0) + ((int)(page_data != NULL) * 0);
-  return (cfc_error_e)((int)CFC_OK + zero_mask);
+  cfc_signal_payload_u old_val;
+  void *old_ptr;
+
+  old_ptr = ds->current_data;
+  ds->current_data = page_data;
+  *out_adopted = CFC_TRUE;
+  if (ds->data_destructor_fn != NULL && old_ptr != NULL &&
+      old_ptr != page_data) {
+    memset(&old_val, 0, sizeof(old_val));
+    old_val.ptr_val = old_ptr;
+    return ds->data_destructor_fn(old_val);
+  }
+  return CFC_OK;
 #else
   cfc_signal_payload_u val;
   cfc_error_e rc;
 
+  *out_adopted = CFC_FALSE;
   memset(&val, 0, sizeof(val));
   val.ptr_val = page_data;
-  rc = cfc_signal_set(ds->data_signal, val);
+  rc = cfc_ds_sig_adopt_destroy(ds->data_signal, val, out_adopted);
+  if (*out_adopted == CFC_FALSE && ds->data_destructor_fn != NULL) {
+    return cfc_ds_err_acc_destroy(ds->data_destructor_fn(val), rc);
+  }
   if (rc != CFC_OK) {
     return rc;
   }
   if (ds->bound_data_signal != NULL) {
-    rc = cfc_signal_set(ds->bound_data_signal, val);
-    if (rc != CFC_OK) {
-      return rc;
-    }
+    return cfc_signal_set(ds->bound_data_signal, val);
   }
   return CFC_OK;
 #endif
@@ -314,6 +355,7 @@ CFC_NO_DISCARD cfc_error_e cfc_data_source_create(
   }
   if (config != NULL) {
     ds->state.limit = config->initial_limit;
+    ds->data_destructor_fn = config->data_destructor_fn;
   }
   ds->state.is_loading = CFC_FALSE;
   ds->state.last_error = CFC_OK;
@@ -329,13 +371,13 @@ CFC_NO_DISCARD cfc_error_e cfc_data_source_create(
   rc = cfc_signal_create_in_graph(graph, init_val, CFC_SIGNAL_TYPE_POINTER,
                                   &state_opts, &ds->state_signal);
   if (rc != CFC_OK) {
-    return cfc_ds_free_acc_destroy(ds->alloc, &raw, rc);
+    goto cleanup;
   }
 
   memset(&data_opts, 0, sizeof(data_opts));
   data_opts.alloc = ds->alloc;
-  if (config != NULL && config->data_destructor_fn != NULL) {
-    data_opts.destructor_fn = config->data_destructor_fn;
+  if (ds->data_destructor_fn != NULL) {
+    data_opts.destructor_fn = ds->data_destructor_fn;
     data_opts.equality_fn = cfc_ds_owned_ptr_eq;
   } else {
     data_opts.equality_fn = cfc_ds_always_changed_eq;
@@ -345,13 +387,18 @@ CFC_NO_DISCARD cfc_error_e cfc_data_source_create(
   rc = cfc_signal_create_in_graph(graph, init_val, CFC_SIGNAL_TYPE_POINTER,
                                   &data_opts, &ds->data_signal);
   if (rc != CFC_OK) {
-    return cfc_ds_free_acc_destroy(ds->alloc, &raw,
-                                   cfc_ds_sig_destroy(&ds->state_signal, rc));
+    goto cleanup;
   }
 #endif
 
   *out_ds = ds;
   return CFC_OK;
+
+#ifndef CFC_NO_SIGNALS
+cleanup:
+  rc = cfc_ds_sig_destroy(&ds->state_signal, rc);
+  return cfc_ds_free_acc_destroy(in_alloc, &raw, rc);
+#endif
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_data_source_destroy(cfc_data_source_t **ds) {
@@ -377,7 +424,15 @@ CFC_NO_DISCARD cfc_error_e cfc_data_source_destroy(cfc_data_source_t **ds) {
   }
 
   err = CFC_OK;
-#ifndef CFC_NO_SIGNALS
+#ifdef CFC_NO_SIGNALS
+  if (inst->data_destructor_fn != NULL && inst->current_data != NULL) {
+    cfc_signal_payload_u cur_val;
+    memset(&cur_val, 0, sizeof(cur_val));
+    cur_val.ptr_val = inst->current_data;
+    inst->current_data = NULL;
+    err = cfc_ds_err_acc_destroy(inst->data_destructor_fn(cur_val), err);
+  }
+#else
   inst->bound_state_signal = NULL;
   inst->bound_data_signal = NULL;
   err = cfc_ds_sig_destroy(&inst->data_signal, err);
@@ -441,7 +496,7 @@ CFC_NO_DISCARD cfc_error_e cfc_data_source_fetch_page(cfc_data_source_t *ds,
   ds->state.limit = limit;
   ds->state.is_loading = CFC_TRUE;
   ds->state.last_error = CFC_OK;
-  ds->notified_in_fetch = CFC_FALSE;
+  ds->emitted_err_in_fetch = CFC_FALSE;
 
   rc = cfc_ds_emit_state(ds);
   if (rc != CFC_OK) {
@@ -454,7 +509,7 @@ CFC_NO_DISCARD cfc_error_e cfc_data_source_fetch_page(cfc_data_source_t *ds,
   if (rc != CFC_OK) {
     ds->state.is_loading = CFC_FALSE;
     ds->state.last_error = rc;
-    if (ds->notified_in_fetch == CFC_FALSE) {
+    if (ds->emitted_err_in_fetch == CFC_FALSE) {
       return cfc_ds_emit_state_destroy(ds, rc);
     }
     return rc;
@@ -468,9 +523,11 @@ CFC_NO_DISCARD cfc_error_e cfc_data_source_set_sorts(
   cfc_sort_descriptor_t *new_sorts;
   cfc_sort_descriptor_t *old_sorts;
   uint32_t old_num;
+  uint32_t my_gen;
   uint32_t i;
   void *raw;
   char *dup_col;
+  cfc_bool_e emit_err;
   cfc_error_e rc;
 
   if (ds == NULL) {
@@ -491,6 +548,9 @@ CFC_NO_DISCARD cfc_error_e cfc_data_source_set_sorts(
   }
 
   new_sorts = NULL;
+  old_sorts = NULL;
+  old_num = 0u;
+  emit_err = CFC_FALSE;
   if (num_sorts > 0u) {
     raw = NULL;
     rc = cfc_alloc_calloc(ds->alloc, (size_t)num_sorts,
@@ -503,31 +563,44 @@ CFC_NO_DISCARD cfc_error_e cfc_data_source_set_sorts(
       dup_col = NULL;
       rc = cfc_strdup(ds->alloc, sorts[i].column_id, &dup_col);
       if (rc != CFC_OK) {
-        return cfc_ds_sorts_destroy(ds->alloc, &new_sorts, i, rc);
+        goto cleanup;
       }
       new_sorts[i].column_id = dup_col;
       new_sorts[i].direction = sorts[i].direction;
     }
   }
 
+  ds->sort_gen += 1u;
+  my_gen = ds->sort_gen;
   old_sorts = ds->sorts;
   old_num = ds->num_sorts;
   ds->sorts = new_sorts;
   ds->num_sorts = num_sorts;
+  new_sorts = NULL;
 
   if (ds->apply_sort_fn != NULL) {
     rc = ds->apply_sort_fn(ds, ds->sorts, ds->num_sorts,
                            ds->apply_sort_userdata);
     if (rc != CFC_OK) {
-      ds->sorts = old_sorts;
-      ds->num_sorts = old_num;
+      if (ds->sort_gen == my_gen) {
+        new_sorts = ds->sorts;
+        ds->sorts = old_sorts;
+        ds->num_sorts = old_num;
+        old_sorts = NULL;
+      }
       ds->state.last_error = rc;
-      return cfc_ds_emit_state_destroy(
-          ds, cfc_ds_sorts_destroy(ds->alloc, &new_sorts, num_sorts, rc));
+      emit_err = CFC_TRUE;
+      goto cleanup;
     }
   }
+  rc = CFC_OK;
 
-  return cfc_ds_sorts_destroy(ds->alloc, &old_sorts, old_num, CFC_OK);
+cleanup:
+  if (emit_err == CFC_TRUE) {
+    rc = cfc_ds_emit_state_destroy(ds, rc);
+  }
+  rc = cfc_ds_sorts_destroy(ds->alloc, &new_sorts, num_sorts, rc);
+  return cfc_ds_sorts_destroy(ds->alloc, &old_sorts, old_num, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_data_source_get_sorts(
@@ -551,6 +624,7 @@ CFC_NO_DISCARD cfc_error_e cfc_data_source_set_filters(
   void *raw;
   char *dup_col;
   char *dup_qry;
+  cfc_bool_e emit_err;
   cfc_error_e rc;
 
   if (ds == NULL) {
@@ -573,6 +647,9 @@ CFC_NO_DISCARD cfc_error_e cfc_data_source_set_filters(
   }
 
   new_filters = NULL;
+  old_filters = NULL;
+  old_num = 0u;
+  emit_err = CFC_FALSE;
   if (num_filters > 0u) {
     raw = NULL;
     rc = cfc_alloc_calloc(ds->alloc, (size_t)num_filters,
@@ -585,37 +662,53 @@ CFC_NO_DISCARD cfc_error_e cfc_data_source_set_filters(
       dup_col = NULL;
       rc = cfc_strdup(ds->alloc, filters[i].column_id, &dup_col);
       if (rc != CFC_OK) {
-        return cfc_ds_filters_destroy(ds->alloc, &new_filters, i, rc);
+        goto cleanup;
       }
       new_filters[i].column_id = dup_col;
       new_filters[i].op = filters[i].op;
       dup_qry = NULL;
       rc = cfc_strdup(ds->alloc, filters[i].query, &dup_qry);
       if (rc != CFC_OK) {
-        return cfc_ds_filters_destroy(ds->alloc, &new_filters, i + 1u, rc);
+        goto cleanup;
       }
       new_filters[i].query = dup_qry;
     }
   }
 
-  old_filters = ds->filters;
-  old_num = ds->num_filters;
-  ds->filters = new_filters;
-  ds->num_filters = num_filters;
+  {
+    uint32_t my_gen;
+    ds->filter_gen += 1u;
+    my_gen = ds->filter_gen;
+    old_filters = ds->filters;
+    old_num = ds->num_filters;
+    ds->filters = new_filters;
+    ds->num_filters = num_filters;
+    new_filters = NULL;
 
-  if (ds->apply_filter_fn != NULL) {
-    rc = ds->apply_filter_fn(ds, ds->filters, ds->num_filters,
-                             ds->apply_filter_userdata);
-    if (rc != CFC_OK) {
-      ds->filters = old_filters;
-      ds->num_filters = old_num;
-      ds->state.last_error = rc;
-      return cfc_ds_emit_state_destroy(
-          ds, cfc_ds_filters_destroy(ds->alloc, &new_filters, num_filters, rc));
+    if (ds->apply_filter_fn != NULL) {
+      rc = ds->apply_filter_fn(ds, ds->filters, ds->num_filters,
+                               ds->apply_filter_userdata);
+      if (rc != CFC_OK) {
+        if (ds->filter_gen == my_gen) {
+          new_filters = ds->filters;
+          ds->filters = old_filters;
+          ds->num_filters = old_num;
+          old_filters = NULL;
+        }
+        ds->state.last_error = rc;
+        emit_err = CFC_TRUE;
+        goto cleanup;
+      }
     }
   }
+  rc = CFC_OK;
 
-  return cfc_ds_filters_destroy(ds->alloc, &old_filters, old_num, CFC_OK);
+cleanup:
+  if (emit_err == CFC_TRUE) {
+    rc = cfc_ds_emit_state_destroy(ds, rc);
+  }
+  rc = cfc_ds_filters_destroy(ds->alloc, &new_filters, num_filters, rc);
+  return cfc_ds_filters_destroy(ds->alloc, &old_filters, old_num, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_data_source_get_filters(
@@ -633,20 +726,24 @@ CFC_NO_DISCARD cfc_error_e cfc_data_source_notify_loaded(cfc_data_source_t *ds,
                                                          void *page_data,
                                                          uint32_t loaded_items,
                                                          uint32_t total_items) {
+  cfc_bool_e adopted;
   cfc_error_e rc;
 
   if (ds == NULL) {
     return CFC_ERR_INVAL;
   }
-  ds->notified_in_fetch = CFC_TRUE;
-  ds->state.loaded_items = loaded_items;
-  ds->state.total_items = total_items;
   ds->state.is_loading = CFC_FALSE;
   ds->state.last_error = CFC_OK;
 
-  rc = cfc_ds_emit_data(ds, page_data);
+  adopted = CFC_FALSE;
+  rc = cfc_ds_emit_data_destroy(ds, page_data, &adopted);
+  if (adopted == CFC_TRUE) {
+    ds->state.loaded_items = loaded_items;
+    ds->state.total_items = total_items;
+  }
   if (rc != CFC_OK) {
     ds->state.last_error = rc;
+    ds->emitted_err_in_fetch = CFC_TRUE;
     return cfc_ds_emit_state_destroy(ds, rc);
   }
   return cfc_ds_emit_state(ds);
@@ -657,7 +754,7 @@ cfc_data_source_notify_error(cfc_data_source_t *ds, cfc_error_e fetch_error) {
   if (ds == NULL || fetch_error == CFC_OK) {
     return CFC_ERR_INVAL;
   }
-  ds->notified_in_fetch = CFC_TRUE;
+  ds->emitted_err_in_fetch = CFC_TRUE;
   ds->state.is_loading = CFC_FALSE;
   ds->state.last_error = fetch_error;
   return cfc_ds_emit_state(ds);
@@ -727,7 +824,10 @@ cfc_ds_sig_type_destroy(const cfc_signal_t *sig, cfc_signal_type_e *out_type) {
 static CFC_NO_DISCARD cfc_error_e cfc_ds_forward_peeked_destroy(
     cfc_signal_t *target_sig, const cfc_signal_payload_u *val_ptr,
     cfc_error_e peek_rc) {
-  return cfc_ds_err_acc_destroy(cfc_signal_set(target_sig, *val_ptr), peek_rc);
+  if (peek_rc != CFC_OK) {
+    return peek_rc;
+  }
+  return cfc_signal_set(target_sig, *val_ptr);
 }
 #endif
 
@@ -755,13 +855,14 @@ cfc_error_e cfc_data_source_bind_state_signal(cfc_data_source_t *ds,
     if (stype != CFC_SIGNAL_TYPE_POINTER) {
       return (cfc_error_e)((int)CFC_ERR_INVAL + ((int)rc * 0));
     }
-  }
-  ds->bound_state_signal = state_signal;
-  if (state_signal != NULL) {
     memset(&val, 0, sizeof(val));
     val.ptr_val = (void *)&ds->state;
-    return cfc_signal_set(state_signal, val);
+    rc = cfc_signal_set(state_signal, val);
+    if (rc != CFC_OK) {
+      return rc;
+    }
   }
+  ds->bound_state_signal = state_signal;
   return CFC_OK;
 #endif
 }
@@ -789,13 +890,14 @@ CFC_NO_DISCARD cfc_error_e cfc_data_source_bind_data_signal(
     if (stype != CFC_SIGNAL_TYPE_POINTER) {
       return (cfc_error_e)((int)CFC_ERR_INVAL + ((int)rc * 0));
     }
+    memset(&cur_val, 0, sizeof(cur_val));
+    rc = cfc_ds_forward_peeked_destroy(
+        data_signal, &cur_val, cfc_signal_peek(ds->data_signal, &cur_val));
+    if (rc != CFC_OK) {
+      return rc;
+    }
   }
   ds->bound_data_signal = data_signal;
-  if (data_signal != NULL) {
-    memset(&cur_val, 0, sizeof(cur_val));
-    return cfc_ds_forward_peeked_destroy(
-        data_signal, &cur_val, cfc_signal_peek(ds->data_signal, &cur_val));
-  }
   return CFC_OK;
 #endif
 }

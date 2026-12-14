@@ -49,6 +49,19 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_view_unmount(cfc_router_t *router,
 }
 
 /**
+ * @brief Invokes mount_fn during rollback and preserves prev_err.
+ * @param router Non-NULL router handle.
+ * @param view View pointer (may be NULL).
+ * @param prev_err Previously accumulated error.
+ * @return prev_err if non-OK, otherwise mount result.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_router_view_mount_acc_destroy(
+    cfc_router_t *router, void *view, cfc_error_e prev_err) {
+  return cfc_router_err_acc_destroy(cfc_router_view_mount(router, view),
+                                    prev_err);
+}
+
+/**
  * @brief Invokes unmount_fn on view during teardown and preserves prev_err.
  * @param router Non-NULL router handle.
  * @param view View pointer (may be NULL).
@@ -161,6 +174,18 @@ cfc_router_sync_signals(cfc_router_t *router) {
 }
 
 /**
+ * @brief Synchronizes router signals after stack commit and accumulates any
+ * error with `prev_err`.
+ * @param router Non-NULL router handle.
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return `prev_err` if non-OK, otherwise signal sync result.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_router_sync_signals_acc_destroy(
+    cfc_router_t *router, cfc_error_e prev_err) {
+  return cfc_router_err_acc_destroy(cfc_router_sync_signals(router), prev_err);
+}
+
+/**
  * @brief Emits a platform history synchronization event when a bridge is
  * active.
  * @param router Non-NULL router handle.
@@ -218,6 +243,12 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_emit_bridge(cfc_router_t *router,
     }
   }
   return CFC_OK;
+}
+
+CFC_NO_DISCARD cfc_error_e cfc_router_emit_bridge_acc_destroy(
+    cfc_router_t *router, const char *full_uri, int op, cfc_error_e prev_err) {
+  return cfc_router_err_acc_destroy(
+      cfc_router_emit_bridge(router, full_uri, op), prev_err);
 }
 
 /**
@@ -320,15 +351,17 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_evaluate_guards(
     cfc_router_t *router, const char *initial_uri, char **out_final_uri) {
   const char *from_path;
   char *candidate;
+  char *to_path;
   size_t hops;
   cfc_error_e rc;
-  cfc_error_e clean_rc;
 
   *out_final_uri = NULL;
   from_path = (router->active_depth > 0)
                   ? router->stack[router->active_depth - 1].path
                   : "";
 
+  candidate = NULL;
+  to_path = NULL;
   rc = cfc_strdup(router->alloc, initial_uri, &candidate);
   if (rc != CFC_OK) {
     return rc;
@@ -336,17 +369,14 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_evaluate_guards(
 
   hops = 0;
   for (;;) {
-    char *to_path;
     cfc_guard_action_e action;
     char redirect_buf[CFC_ROUTER_REDIRECT_BUF_CAP];
 
-    to_path = NULL;
     rc = cfc_router_normalize_uri(router->alloc, candidate,
                                   router->strict_trailing_slash, &to_path, NULL,
                                   NULL);
     if (rc != CFC_OK) {
-      return cfc_router_free_acc_destroy(router->alloc, (void **)&candidate,
-                                         rc);
+      goto cleanup;
     }
 
     action = CFC_GUARD_ALLOW;
@@ -355,9 +385,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_evaluate_guards(
           router->deactivate_guards, router->deactivate_guard_count, from_path,
           to_path, &action, redirect_buf, sizeof(redirect_buf));
       if (rc != CFC_OK) {
-        return cfc_router_free_acc_destroy(
-            router->alloc, (void **)&candidate,
-            cfc_router_free_acc_destroy(router->alloc, (void **)&to_path, rc));
+        goto cleanup;
       }
     }
 
@@ -366,17 +394,13 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_evaluate_guards(
           router->activate_guards, router->activate_guard_count, from_path,
           to_path, &action, redirect_buf, sizeof(redirect_buf));
       if (rc != CFC_OK) {
-        return cfc_router_free_acc_destroy(
-            router->alloc, (void **)&candidate,
-            cfc_router_free_acc_destroy(router->alloc, (void **)&to_path, rc));
+        goto cleanup;
       }
     }
 
-    clean_rc = cfc_alloc_free(router->alloc, (void **)&to_path);
-    if (clean_rc != CFC_OK) {
-      clean_rc = cfc_router_free_acc_destroy(router->alloc, (void **)&candidate,
-                                             clean_rc);
-      return clean_rc;
+    rc = cfc_router_free_acc_destroy(router->alloc, (void **)&to_path, CFC_OK);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
 
     if (action == CFC_GUARD_ALLOW) {
@@ -384,28 +408,36 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_evaluate_guards(
       return CFC_OK;
     }
 
-    clean_rc = cfc_alloc_free(router->alloc, (void **)&candidate);
-    if (clean_rc != CFC_OK) {
-      return clean_rc;
+    rc =
+        cfc_router_free_acc_destroy(router->alloc, (void **)&candidate, CFC_OK);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
 
     if (action == CFC_GUARD_BLOCK) {
-      return CFC_ERR_GUARD_BLOCKED;
+      rc = CFC_ERR_GUARD_BLOCKED;
+      goto cleanup;
     }
 
     /* CFC_GUARD_REDIRECT */
     if (redirect_buf[0] == '\0') {
-      return CFC_ERR_INVAL;
+      rc = CFC_ERR_INVAL;
+      goto cleanup;
     }
     if (hops >= router->max_redirect_hops) {
-      return CFC_ERR_REDIRECT_LOOP;
+      rc = CFC_ERR_REDIRECT_LOOP;
+      goto cleanup;
     }
     hops++;
     rc = cfc_strdup(router->alloc, redirect_buf, &candidate);
     if (rc != CFC_OK) {
-      return rc;
+      goto cleanup;
     }
   }
+
+cleanup:
+  rc = cfc_router_free_acc_destroy(router->alloc, (void **)&to_path, rc);
+  return cfc_router_free_acc_destroy(router->alloc, (void **)&candidate, rc);
 }
 
 /**
@@ -448,14 +480,19 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_instantiate_route(
   char *raw_query;
   char *frag_str;
   char *full_uri;
+  char *saved_path;
+  void *created_view;
+  cfc_route_request_t req;
   size_t i;
   cfc_error_e rc;
-  cfc_error_e clean_rc;
 
   norm_path = NULL;
   raw_query = NULL;
   frag_str = NULL;
   full_uri = NULL;
+  saved_path = NULL;
+  created_view = NULL;
+  memset(&req, 0, sizeof(req));
 
   rc = cfc_router_normalize_uri(router->alloc, uri_or_path,
                                 router->strict_trailing_slash, &norm_path,
@@ -465,7 +502,6 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_instantiate_route(
   }
 
   for (i = 0; i < router->route_count; ++i) {
-    cfc_route_request_t req;
     cfc_bool_e matched;
 
     memset(&req, 0, sizeof(req));
@@ -476,31 +512,20 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_instantiate_route(
                                   norm_path, router->strict_trailing_slash,
                                   &req, &matched);
     if (rc != CFC_OK) {
-      return cfc_router_inst_uris_cleanup_destroy(
-          router->alloc, &full_uri, &frag_str, &raw_query, &norm_path,
-          cfc_router_err_acc_destroy(cfc_route_request_cleanup_free(&req), rc));
+      goto cleanup;
     }
 
     if (matched == CFC_TRUE) {
-      void *created_view;
-      char *saved_path;
-
       rc = cfc_router_parse_query(&req, raw_query);
       if (rc != CFC_OK) {
-        return cfc_router_inst_uris_cleanup_destroy(
-            router->alloc, &full_uri, &frag_str, &raw_query, &norm_path,
-            cfc_router_err_acc_destroy(cfc_route_request_cleanup_free(&req),
-                                       rc));
+        goto cleanup;
       }
 
       if (out_full_uri != NULL) {
         rc = cfc_router_build_canonical_uri(router->alloc, norm_path,
                                             uri_or_path, raw_query, &full_uri);
         if (rc != CFC_OK) {
-          return cfc_router_inst_uris_cleanup_destroy(
-              router->alloc, &full_uri, &frag_str, &raw_query, &norm_path,
-              cfc_router_err_acc_destroy(cfc_route_request_cleanup_free(&req),
-                                         rc));
+          goto cleanup;
         }
       }
 
@@ -509,34 +534,21 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_instantiate_route(
       req.fragment = frag_str;
       frag_str = NULL;
 
-      created_view = NULL;
       rc = router->routes[i].factory_fn(&req, router->routes[i].userdata,
                                         &created_view);
       if (rc != CFC_OK) {
-        return cfc_router_inst_uris_cleanup_destroy(
-            router->alloc, &full_uri, &frag_str, &raw_query, &norm_path,
-            cfc_router_err_acc_destroy(cfc_route_request_cleanup_free(&req),
-                                       rc));
+        goto cleanup;
       }
 
-      saved_path = NULL;
       if (out_norm_path != NULL) {
         saved_path = req.path;
         req.path = NULL;
       }
 
-      clean_rc = cfc_route_request_cleanup_free(&req);
-      clean_rc = cfc_router_free_acc_destroy(router->alloc, (void **)&raw_query,
-                                             clean_rc);
-      if (clean_rc != CFC_OK) {
-        cfc_error_e v_rc;
-        v_rc = cfc_router_view_destroy(router, &created_view);
-        clean_rc = cfc_router_err_acc_destroy(v_rc, clean_rc);
-        clean_rc = cfc_router_free_acc_destroy(router->alloc,
-                                               (void **)&saved_path, clean_rc);
-        return cfc_router_inst_uris_cleanup_destroy(router->alloc, &full_uri,
-                                                    &frag_str, &raw_query,
-                                                    &norm_path, clean_rc);
+      rc = cfc_route_request_cleanup_free(&req);
+      rc = cfc_router_free_acc_destroy(router->alloc, (void **)&raw_query, rc);
+      if (rc != CFC_OK) {
+        goto cleanup;
       }
 
       if (out_norm_path != NULL) {
@@ -549,17 +561,20 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_instantiate_route(
       return CFC_OK;
     }
 
-    clean_rc = cfc_route_request_cleanup_free(&req);
-    if (clean_rc != CFC_OK) {
-      return cfc_router_inst_uris_cleanup_destroy(router->alloc, &full_uri,
-                                                  &frag_str, &raw_query,
-                                                  &norm_path, clean_rc);
+    rc = cfc_route_request_cleanup_free(&req);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
   }
+  rc = CFC_ERR_NOT_FOUND;
 
-  return cfc_router_inst_uris_cleanup_destroy(router->alloc, &full_uri,
-                                              &frag_str, &raw_query, &norm_path,
-                                              CFC_ERR_NOT_FOUND);
+cleanup:
+  rc = cfc_router_err_acc_destroy(cfc_route_request_cleanup_free(&req), rc);
+  rc = cfc_router_err_acc_destroy(
+      cfc_router_view_destroy(router, &created_view), rc);
+  rc = cfc_router_free_acc_destroy(router->alloc, (void **)&saved_path, rc);
+  return cfc_router_inst_uris_cleanup_destroy(
+      router->alloc, &full_uri, &frag_str, &raw_query, &norm_path, rc);
 }
 
 /**
@@ -580,11 +595,12 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_commit_entry(
     cfc_bool_e is_prebuilt, void *state,
     cfc_route_state_destructor_fn state_dtor, cfc_bool_e replace_current) {
   cfc_history_entry_t pending;
+  cfc_history_entry_t *prev_entry;
   size_t i;
   int bridge_op;
   const char *committed_uri;
+  cfc_bool_e did_unmount_prev;
   cfc_error_e rc;
-  cfc_error_e clean_rc;
 
   pending.full_uri = full_uri;
   pending.path = norm_path;
@@ -592,106 +608,74 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_commit_entry(
   pending.is_prebuilt = is_prebuilt;
   pending.state = state;
   pending.state_destructor_fn = state_dtor;
+  prev_entry = NULL;
+  did_unmount_prev = CFC_FALSE;
 
-  if (replace_current == CFC_TRUE && router->active_depth > 0) {
-    cfc_history_entry_t *active;
-    active = &router->stack[router->active_depth - 1];
+  if ((replace_current == CFC_FALSE || router->active_depth == 0u) &&
+      router->active_depth >= router->stack_cap) {
+    size_t new_cap;
+    cfc_history_entry_t *new_stack;
 
-    rc = cfc_router_view_unmount(router, active->view);
+    new_cap = (router->stack_cap == 0u) ? 4u : (router->stack_cap * 2u);
+    rc = cfc_alloc_realloc(router->alloc, router->stack,
+                           new_cap * sizeof(cfc_history_entry_t),
+                           (void **)&new_stack);
     if (rc != CFC_OK) {
-      clean_rc = cfc_router_entry_cleanup_destroy(router, &pending);
-      return cfc_router_err_acc_destroy(clean_rc, rc);
+      goto cleanup;
     }
+    router->stack = new_stack;
+    router->stack_cap = new_cap;
+  }
 
-    clean_rc = cfc_router_entry_cleanup_destroy(router, active);
-    if (clean_rc != CFC_OK) {
-      cfc_error_e pend_rc;
-      for (i = router->active_depth; i < router->stack_total; ++i) {
-        router->stack[i - 1u] = router->stack[i];
-      }
-      router->active_depth--;
-      router->stack_total--;
-      pend_rc = cfc_router_entry_cleanup_destroy(router, &pending);
-      return cfc_router_err_acc_destroy(pend_rc, clean_rc);
+  if (router->active_depth > 0u) {
+    prev_entry = &router->stack[router->active_depth - 1u];
+    rc = cfc_router_view_unmount(router, prev_entry->view);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
+    did_unmount_prev = CFC_TRUE;
+  }
 
-    *active = pending;
+  rc = cfc_router_view_mount(router, pending.view);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+
+  rc = CFC_OK;
+  if (replace_current == CFC_TRUE && router->active_depth > 0u) {
+    rc = cfc_router_err_acc_destroy(
+        cfc_router_entry_cleanup_destroy(router, prev_entry), rc);
+    *prev_entry = pending;
     bridge_op = 1;
-    committed_uri = active->full_uri;
+    committed_uri = prev_entry->full_uri;
   } else {
-    /* Ensure stack capacity BEFORE mutating active view or pruning forward */
-    if (router->active_depth >= router->stack_cap) {
-      size_t new_cap;
-      cfc_history_entry_t *new_stack;
-
-      new_cap = (router->stack_cap == 0) ? 4u : (router->stack_cap * 2u);
-      rc = cfc_alloc_realloc(router->alloc, router->stack,
-                             new_cap * sizeof(cfc_history_entry_t),
-                             (void **)&new_stack);
-      if (rc != CFC_OK) {
-        clean_rc = cfc_router_entry_cleanup_destroy(router, &pending);
-        return cfc_router_err_acc_destroy(clean_rc, rc);
-      }
-      router->stack = new_stack;
-      router->stack_cap = new_cap;
+    if (prev_entry != NULL && router->retention == CFC_STACK_DESTROY_ON_PUSH &&
+        prev_entry->is_prebuilt == CFC_FALSE) {
+      rc = cfc_router_err_acc_destroy(
+          cfc_router_view_destroy(router, &prev_entry->view), rc);
     }
-
-    if (router->active_depth > 0) {
-      cfc_history_entry_t *prev;
-      prev = &router->stack[router->active_depth - 1];
-
-      rc = cfc_router_view_unmount(router, prev->view);
-      if (rc != CFC_OK) {
-        clean_rc = cfc_router_entry_cleanup_destroy(router, &pending);
-        return cfc_router_err_acc_destroy(clean_rc, rc);
-      }
-
-      if (router->retention == CFC_STACK_DESTROY_ON_PUSH &&
-          prev->is_prebuilt == CFC_FALSE) {
-        clean_rc = cfc_router_view_destroy(router, &prev->view);
-        if (clean_rc != CFC_OK) {
-          cfc_error_e pend_rc;
-          pend_rc = cfc_router_entry_cleanup_destroy(router, &pending);
-          return cfc_router_err_acc_destroy(pend_rc, clean_rc);
-        }
-      }
-    }
-
-    /* Prune any retained forward history branch */
     for (i = router->active_depth; i < router->stack_total; ++i) {
-      clean_rc = cfc_router_entry_cleanup_destroy(router, &router->stack[i]);
-      if (clean_rc != CFC_OK) {
-        router->stack_total = router->active_depth;
-        rc = cfc_router_entry_cleanup_destroy(router, &pending);
-        return cfc_router_err_acc_destroy(rc, clean_rc);
-      }
+      rc = cfc_router_err_acc_destroy(
+          cfc_router_entry_cleanup_destroy(router, &router->stack[i]), rc);
     }
     router->stack_total = router->active_depth;
-
     router->stack[router->stack_total] = pending;
     router->stack_total++;
     router->active_depth = router->stack_total;
     bridge_op = (replace_current == CFC_TRUE) ? 1 : 0;
-    committed_uri = router->stack[router->active_depth - 1].full_uri;
+    committed_uri = router->stack[router->active_depth - 1u].full_uri;
   }
 
-  rc = cfc_router_view_mount(router,
-                             router->stack[router->active_depth - 1].view);
-  if (rc != CFC_OK) {
-    return rc;
-  }
+  rc = cfc_router_sync_signals_acc_destroy(router, rc);
+  return cfc_router_emit_bridge_acc_destroy(router, committed_uri, bridge_op,
+                                            rc);
 
-  rc = cfc_router_sync_signals(router);
-  if (rc != CFC_OK) {
-    return rc;
+cleanup:
+  if (did_unmount_prev == CFC_TRUE) {
+    rc = cfc_router_view_mount_acc_destroy(router, prev_entry->view, rc);
   }
-
-  rc = cfc_router_emit_bridge(router, committed_uri, bridge_op);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-
-  return CFC_OK;
+  return cfc_router_err_acc_destroy(
+      cfc_router_entry_cleanup_destroy(router, &pending), rc);
 }
 
 /* ========================================================================== */
@@ -711,12 +695,19 @@ CFC_NO_DISCARD cfc_error_e cfc_router_create(const cfc_view_ops_t *view_ops,
   *out_router = NULL;
 
   alloc = (opts != NULL) ? opts->alloc : NULL;
+  if (alloc != NULL && (alloc->malloc_fn == NULL || alloc->realloc_fn == NULL ||
+                        alloc->free_fn == NULL)) {
+    return CFC_ERR_INVAL;
+  }
   rc = cfc_alloc_calloc(alloc, 1u, sizeof(cfc_router_t), (void **)&r);
   if (rc != CFC_OK) {
     return rc;
   }
 
-  r->alloc = alloc;
+  if (alloc != NULL) {
+    r->custom_alloc = *alloc;
+    r->alloc = &r->custom_alloc;
+  }
   if (view_ops != NULL) {
     r->view_ops = *view_ops;
   }
@@ -737,18 +728,17 @@ CFC_NO_DISCARD cfc_error_e cfc_router_create(const cfc_view_ops_t *view_ops,
     cfc_signal_graph_t *graph;
     cfc_signal_options_t sig_opts;
     cfc_signal_payload_u payload;
-    cfc_error_e clean_rc;
 
     graph = (opts != NULL) ? opts->signal_graph : NULL;
     if (graph == NULL) {
       rc = cfc_signal_graph_get_default(&graph);
       if (rc != CFC_OK) {
-        return cfc_router_free_acc_destroy(alloc, (void **)&r, rc);
+        goto cleanup;
       }
     }
 
     memset(&sig_opts, 0, sizeof(sig_opts));
-    sig_opts.alloc = alloc;
+    sig_opts.alloc = r->alloc;
 
     memset(&payload, 0, sizeof(payload));
     {
@@ -762,8 +752,7 @@ CFC_NO_DISCARD cfc_error_e cfc_router_create(const cfc_view_ops_t *view_ops,
     rc = cfc_signal_create_in_graph(graph, payload, CFC_SIGNAL_TYPE_STRING,
                                     &sig_opts, &r->path_signal);
     if (rc != CFC_OK) {
-      clean_rc = cfc_router_destroy(&r);
-      return cfc_router_err_acc_destroy(clean_rc, rc);
+      goto cleanup;
     }
 
     memset(&payload, 0, sizeof(payload));
@@ -771,25 +760,29 @@ CFC_NO_DISCARD cfc_error_e cfc_router_create(const cfc_view_ops_t *view_ops,
     rc = cfc_signal_create_in_graph(graph, payload, CFC_SIGNAL_TYPE_BOOL,
                                     &sig_opts, &r->can_go_back_signal);
     if (rc != CFC_OK) {
-      clean_rc = cfc_router_destroy(&r);
-      return cfc_router_err_acc_destroy(clean_rc, rc);
+      goto cleanup;
     }
 
     rc = cfc_signal_create_in_graph(graph, payload, CFC_SIGNAL_TYPE_BOOL,
                                     &sig_opts, &r->can_go_forward_signal);
     if (rc != CFC_OK) {
-      clean_rc = cfc_router_destroy(&r);
-      return cfc_router_err_acc_destroy(clean_rc, rc);
+      goto cleanup;
     }
   }
 #endif
 
   *out_router = r;
   return CFC_OK;
+
+#ifndef CFC_NO_SIGNALS
+cleanup:
+  return cfc_router_err_acc_destroy(cfc_router_destroy(&r), rc);
+#endif
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_router_destroy(cfc_router_t **router) {
   cfc_router_t *r;
+  cfc_allocator_t local_alloc;
   const cfc_allocator_t *alloc;
   size_t i;
   cfc_error_e err;
@@ -804,7 +797,11 @@ CFC_NO_DISCARD cfc_error_e cfc_router_destroy(cfc_router_t **router) {
 
   r = *router;
   *router = NULL;
-  alloc = r->alloc;
+  alloc = NULL;
+  if (r->alloc != NULL) {
+    local_alloc = r->custom_alloc;
+    alloc = &local_alloc;
+  }
   err = CFC_OK;
 
   if (r->active_depth > 0) {
@@ -938,47 +935,46 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_navigate_impl(
     cfc_router_t *router, const char *path_or_uri, void *state,
     cfc_route_state_destructor_fn state_dtor, cfc_bool_e replace_current) {
   char *approved_uri;
-  char *full_uri;
-  char *norm_path;
-  void *view;
+  cfc_history_entry_t pending;
   cfc_error_e rc;
-  cfc_error_e clean_rc;
 
   if (router == NULL || path_or_uri == NULL) {
     return cfc_router_state_cleanup_destroy(state, state_dtor, CFC_ERR_INVAL);
   }
 
   approved_uri = NULL;
+  pending.full_uri = NULL;
+  pending.path = NULL;
+  pending.view = NULL;
+  pending.is_prebuilt = CFC_FALSE;
+  pending.state = state;
+  pending.state_destructor_fn = state_dtor;
+
   rc = cfc_router_evaluate_guards(router, path_or_uri, &approved_uri);
   if (rc != CFC_OK) {
-    return cfc_router_state_cleanup_destroy(state, state_dtor, rc);
+    goto cleanup;
   }
 
-  full_uri = NULL;
-  norm_path = NULL;
-  view = NULL;
-  rc = cfc_router_instantiate_route(router, approved_uri, state, &full_uri,
-                                    &norm_path, &view);
+  rc = cfc_router_instantiate_route(router, approved_uri, state,
+                                    &pending.full_uri, &pending.path,
+                                    &pending.view);
   if (rc != CFC_OK) {
-    return cfc_router_state_cleanup_destroy(
-        state, state_dtor,
-        cfc_router_free_acc_destroy(router->alloc, (void **)&approved_uri, rc));
+    goto cleanup;
   }
-  clean_rc = cfc_alloc_free(router->alloc, (void **)&approved_uri);
-  if (clean_rc != CFC_OK) {
-    cfc_history_entry_t tmp;
-    tmp.full_uri = full_uri;
-    tmp.path = norm_path;
-    tmp.view = view;
-    tmp.is_prebuilt = CFC_FALSE;
-    tmp.state = state;
-    tmp.state_destructor_fn = state_dtor;
-    rc = cfc_router_entry_cleanup_destroy(router, &tmp);
-    return cfc_router_err_acc_destroy(rc, clean_rc);
+  rc = cfc_router_free_acc_destroy(router->alloc, (void **)&approved_uri,
+                                   CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 
-  return cfc_router_commit_entry(router, full_uri, norm_path, view, CFC_FALSE,
-                                 state, state_dtor, replace_current);
+  return cfc_router_commit_entry(router, pending.full_uri, pending.path,
+                                 pending.view, CFC_FALSE, state, state_dtor,
+                                 replace_current);
+
+cleanup:
+  rc = cfc_router_free_acc_destroy(router->alloc, (void **)&approved_uri, rc);
+  return cfc_router_err_acc_destroy(
+      cfc_router_entry_cleanup_destroy(router, &pending), rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_router_navigate_internal(
@@ -1023,30 +1019,38 @@ cfc_router_prebuilt_impl(cfc_router_t *router, const char *path,
   char *norm_path;
   char *full_uri;
   cfc_error_e rc;
-  cfc_error_e clean_rc;
 
-  if (router == NULL || path == NULL) {
+  if (router == NULL) {
     return CFC_ERR_INVAL;
   }
 
   norm_path = NULL;
+  full_uri = NULL;
+  if (path == NULL) {
+    rc = CFC_ERR_INVAL;
+    goto cleanup;
+  }
+
   rc = cfc_router_normalize_uri(router->alloc, path,
                                 router->strict_trailing_slash, &norm_path, NULL,
                                 NULL);
   if (rc != CFC_OK) {
-    clean_rc = cfc_router_view_destroy(router, &prebuilt_view);
-    return cfc_router_err_acc_destroy(clean_rc, rc);
+    goto cleanup;
   }
 
   rc = cfc_strdup(router->alloc, norm_path, &full_uri);
   if (rc != CFC_OK) {
-    return cfc_router_err_acc_destroy(
-        cfc_router_view_destroy(router, &prebuilt_view),
-        cfc_router_free_acc_destroy(router->alloc, (void **)&norm_path, rc));
+    goto cleanup;
   }
 
   return cfc_router_commit_entry(router, full_uri, norm_path, prebuilt_view,
                                  CFC_TRUE, NULL, NULL, replace_current);
+
+cleanup:
+  rc = cfc_router_free_acc_destroy(router->alloc, (void **)&full_uri, rc);
+  rc = cfc_router_free_acc_destroy(router->alloc, (void **)&norm_path, rc);
+  return cfc_router_err_acc_destroy(
+      cfc_router_view_destroy(router, &prebuilt_view), rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_router_push_view(cfc_router_t *router,
@@ -1077,9 +1081,10 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_step_history(cfc_router_t *router,
   cfc_guard_action_e action;
   char redirect_buf[CFC_ROUTER_REDIRECT_BUF_CAP];
   void *recreated_view;
+  void *next_view;
   cfc_bool_e did_recreate;
+  cfc_bool_e did_unmount_cur;
   cfc_error_e rc;
-  cfc_error_e clean_rc;
 
   cur = &router->stack[router->active_depth - 1];
   target = &router->stack[target_index];
@@ -1117,6 +1122,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_step_history(cfc_router_t *router,
 
   recreated_view = NULL;
   did_recreate = CFC_FALSE;
+  did_unmount_cur = CFC_FALSE;
   if (target->view == NULL && target->is_prebuilt == CFC_FALSE) {
     rc = cfc_router_instantiate_route(router, target->full_uri, target->state,
                                       NULL, NULL, &recreated_view);
@@ -1128,41 +1134,39 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_step_history(cfc_router_t *router,
 
   rc = cfc_router_view_unmount(router, cur->view);
   if (rc != CFC_OK) {
-    clean_rc = cfc_router_view_destroy(router, &recreated_view);
-    return cfc_router_err_acc_destroy(clean_rc, rc);
+    goto cleanup;
   }
+  did_unmount_cur = CFC_TRUE;
 
-  if (router->retention == CFC_STACK_DESTROY_ON_PUSH &&
-      cur->is_prebuilt == CFC_FALSE) {
-    clean_rc = cfc_router_view_destroy(router, &cur->view);
-    if (clean_rc != CFC_OK) {
-      cfc_error_e rec_rc;
-      rec_rc = cfc_router_view_destroy(router, &recreated_view);
-      return cfc_router_err_acc_destroy(rec_rc, clean_rc);
-    }
+  next_view = (did_recreate == CFC_TRUE) ? recreated_view : target->view;
+  rc = cfc_router_view_mount(router, next_view);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 
   if (did_recreate == CFC_TRUE) {
     target->view = recreated_view;
+    recreated_view = NULL;
   }
   router->active_depth = target_index + 1u;
 
-  rc = cfc_router_view_mount(router, target->view);
-  if (rc != CFC_OK) {
-    return rc;
+  rc = CFC_OK;
+  if (router->retention == CFC_STACK_DESTROY_ON_PUSH &&
+      cur->is_prebuilt == CFC_FALSE) {
+    rc = cfc_router_err_acc_destroy(cfc_router_view_destroy(router, &cur->view),
+                                    rc);
   }
 
-  rc = cfc_router_sync_signals(router);
-  if (rc != CFC_OK) {
-    return rc;
-  }
+  rc = cfc_router_sync_signals_acc_destroy(router, rc);
+  return cfc_router_emit_bridge_acc_destroy(router, target->full_uri, bridge_op,
+                                            rc);
 
-  rc = cfc_router_emit_bridge(router, target->full_uri, bridge_op);
-  if (rc != CFC_OK) {
-    return rc;
+cleanup:
+  if (did_unmount_cur == CFC_TRUE) {
+    rc = cfc_router_view_mount_acc_destroy(router, cur->view, rc);
   }
-
-  return CFC_OK;
+  return cfc_router_err_acc_destroy(
+      cfc_router_view_destroy(router, &recreated_view), rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_router_back(cfc_router_t *router) {

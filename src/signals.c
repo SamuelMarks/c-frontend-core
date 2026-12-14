@@ -8,6 +8,7 @@
 #include <string.h>
 #include "cfc/signals.h"
 #include "cfc/string_safe.h"
+#include "signals_internal.h"
 /* clang-format on */
 
 /** @brief Initial node pointer capacity in a signal graph. */
@@ -212,6 +213,103 @@ cfc_payload_clone(const cfc_allocator_t *alloc, cfc_signal_type_e type,
 }
 
 /**
+ * @brief Preserves the earliest non-OK `cfc_error_e` encountered during signal
+ * cleanup.
+ * @param new_err Newly observed cleanup error code.
+ * @param prev_err Previously accumulated error code.
+ * @return `prev_err` if non-OK, otherwise `new_err`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_sig_err_acc_destroy(cfc_error_e new_err, cfc_error_e prev_err) {
+  if (prev_err != CFC_OK) {
+    return prev_err;
+  }
+  return new_err;
+}
+
+/**
+ * @brief Frees `*ptr_ref` via `alloc`, clears `*ptr_ref = NULL`, and preserves
+ * `prev_err`.
+ * @param alloc Optional allocator pointer (NULL uses default allocator).
+ * @param ptr_ref Non-NULL address of pointer to free.
+ * @param prev_err Previously accumulated error code.
+ * @return `prev_err` if non-OK, otherwise result of `cfc_alloc_free_ptr`.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_sig_free_acc_destroy(
+    const cfc_allocator_t *alloc, void **ptr_ref, cfc_error_e prev_err) {
+  void *raw;
+  raw = *ptr_ref;
+  *ptr_ref = NULL;
+  return cfc_sig_err_acc_destroy(cfc_alloc_free_ptr(alloc, raw), prev_err);
+}
+
+/**
+ * @brief Unlocks `mutex` when `is_locked` is non-zero, accumulating any unlock
+ * error behind `prev_err`.
+ * @param mutex Non-NULL mutex handle.
+ * @param is_locked Non-zero when `mutex` is currently held by caller.
+ * @param prev_err Previously accumulated error code.
+ * @return `prev_err` if non-OK, otherwise result of `cfc_mutex_unlock`.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_sig_unlock_if_held_destroy(
+    cfc_mutex_t *mutex, int is_locked, cfc_error_e prev_err) {
+  if (is_locked != 0) {
+    return cfc_sig_err_acc_destroy(cfc_mutex_unlock(mutex), prev_err);
+  }
+  return prev_err;
+}
+
+/**
+ * @brief Attempts to re-acquire `mutex` during error recovery, updating
+ * `*io_is_locked = 1` on success while preserving `prev_err`.
+ * @param mutex Non-NULL mutex handle.
+ * @param io_is_locked Non-NULL lock-state flag updated to 1 on success.
+ * @param prev_err Previously accumulated error code.
+ * @return `prev_err` if non-OK, otherwise result of `cfc_mutex_lock`.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_sig_try_lock_destroy(
+    cfc_mutex_t *mutex, int *io_is_locked, cfc_error_e prev_err) {
+  cfc_error_e lock_rc;
+  lock_rc = cfc_mutex_lock(mutex);
+  if (lock_rc != CFC_OK) {
+    return cfc_sig_err_acc_destroy(lock_rc, prev_err);
+  }
+  *io_is_locked = 1;
+  return prev_err;
+}
+
+/**
+ * @brief Releases an owned payload using optional `destructor_fn` and string
+ * free while preserving `prev_err`.
+ * @param alloc Optional allocator pointer.
+ * @param type Payload type tag.
+ * @param destructor_fn Optional custom destructor callback.
+ * @param val Payload value to release.
+ * @param prev_err Previously accumulated error code.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_payload_release_destroy(
+    const cfc_allocator_t *alloc, cfc_signal_type_e type,
+    cfc_destructor_fn destructor_fn, cfc_signal_payload_u val,
+    cfc_error_e prev_err) {
+  void *str_raw;
+
+  if (type == CFC_SIGNAL_TYPE_STRING) {
+    str_raw = (void *)val.str_val;
+    if (destructor_fn != NULL) {
+      return cfc_sig_free_acc_destroy(
+          alloc, &str_raw,
+          cfc_sig_err_acc_destroy(destructor_fn(val), prev_err));
+    }
+    return cfc_sig_free_acc_destroy(alloc, &str_raw, prev_err);
+  }
+  if (destructor_fn != NULL) {
+    return cfc_sig_err_acc_destroy(destructor_fn(val), prev_err);
+  }
+  return prev_err;
+}
+
+/**
  * @brief Releases an owned payload using optional destructor_fn and string
  * free.
  * @param alloc Optional allocator pointer.
@@ -223,20 +321,7 @@ cfc_payload_clone(const cfc_allocator_t *alloc, cfc_signal_type_e type,
 static CFC_NO_DISCARD cfc_error_e
 cfc_payload_release(const cfc_allocator_t *alloc, cfc_signal_type_e type,
                     cfc_destructor_fn destructor_fn, cfc_signal_payload_u val) {
-  cfc_error_e rc;
-  if (destructor_fn != NULL) {
-    rc = destructor_fn(val);
-    if (rc != CFC_OK) {
-      return rc;
-    }
-  }
-  if (type == CFC_SIGNAL_TYPE_STRING && val.str_val != NULL) {
-    rc = cfc_alloc_free_ptr(alloc, val.str_val);
-    if (rc != CFC_OK) {
-      return rc;
-    }
-  }
-  return CFC_OK;
+  return cfc_payload_release_destroy(alloc, type, destructor_fn, val, CFC_OK);
 }
 
 /**
@@ -365,30 +450,28 @@ static void cfc_free_detach_new_node(cfc_signal_graph_t *graph,
 }
 
 /**
- * @brief Unregisters node from graph->nodes[] and frees its dependents array.
- * @param graph Non-NULL graph (caller holds graph->mutex).
+ * @brief Unregisters `node` from `graph->nodes[]`, frees its `dependents`
+ * array, and preserves `prev_err`.
+ * @param graph Non-NULL graph.
  * @param node Non-NULL node to remove.
- * @return CFC_OK on success, or percolated free error.
+ * @param prev_err Previously accumulated error code.
+ * @return `prev_err` if non-OK, otherwise free status.
  */
-static CFC_NO_DISCARD cfc_error_e
-cfc_graph_unregister_node(cfc_signal_graph_t *graph, cfc_graph_node_t *node) {
-  cfc_error_e rc;
+static CFC_NO_DISCARD cfc_error_e cfc_graph_unregister_node_destroy(
+    cfc_signal_graph_t *graph, cfc_graph_node_t *node, cfc_error_e prev_err) {
   const cfc_allocator_t *nalloc;
   void *deps_buf;
 
   cfc_free_detach_new_node(graph, node);
   if (node->dependents != NULL) {
     cfc_free_resolve_node_alloc(node, &nalloc);
-    deps_buf = node->dependents;
+    deps_buf = (void *)node->dependents;
     node->dependents = NULL;
     node->num_dependents = 0;
     node->cap_dependents = 0;
-    rc = cfc_alloc_free_ptr(nalloc, deps_buf);
-    if (rc != CFC_OK) {
-      return rc;
-    }
+    return cfc_sig_free_acc_destroy(nalloc, &deps_buf, prev_err);
   }
-  return CFC_OK;
+  return prev_err;
 }
 
 /**
@@ -517,16 +600,15 @@ static CFC_NO_DISCARD cfc_error_e cfc_invoke_computed_unlocked(
 
 /**
  * @brief Evaluates a single COMPUTED or EFFECT node, dynamically re-recording
- * its upstream dependencies (caller MUST hold graph->mutex on entry & exit).
+ * its upstream dependencies while tracking mutex ownership in `*io_is_locked`.
  * @param node Non-NULL COMPUTED or EFFECT node to evaluate.
+ * @param io_is_locked Non-NULL mutex lock-state flag (1 on entry; updated to 0
+ * if an unlock/relock step fails leaving `graph->mutex` unlocked).
  * @return CFC_OK on success, or percolated callback/OOM/cycle/sync error.
  */
-static CFC_NO_DISCARD cfc_error_e
-cfc_eval_reactive_node(cfc_graph_node_t *node) {
+static CFC_NO_DISCARD cfc_error_e cfc_eval_reactive_node(cfc_graph_node_t *node,
+                                                         int *io_is_locked) {
   cfc_error_e rc;
-  cfc_error_e eval_rc;
-  cfc_error_e lock_rc;
-  cfc_error_e free_rc;
   cfc_signal_graph_t *graph;
   cfc_graph_node_t *prev_tracker;
   const cfc_allocator_t *nalloc;
@@ -535,28 +617,40 @@ cfc_eval_reactive_node(cfc_graph_node_t *node) {
   cfc_signal_payload_u cloned_val;
   cfc_signal_payload_u old_val;
   int had_old;
+  int tracker_active;
+  int need_relock;
+  int has_cloned;
+
+  if (node->is_evaluating != 0) {
+    return CFC_ERR_CYCLE;
+  }
 
   graph = node->graph;
+  prev_tracker = NULL;
+  tracker_active = 0;
+  need_relock = 0;
+  has_cloned = 0;
+  memset(&cloned_val, 0, sizeof(cloned_val));
 
   if (node->kind == CFC_NODE_EFFECT) {
     eff = (cfc_effect_t *)node;
     if (eff->has_run != 0 && eff->on_cleanup_fn != NULL) {
+      *io_is_locked = 0;
       rc = cfc_mutex_unlock(graph->mutex);
       if (rc != CFC_OK) {
-        return rc;
+        goto cleanup;
       }
-      eval_rc = eff->on_cleanup_fn(eff->userdata);
-      if (eval_rc != CFC_OK) {
-        lock_rc = cfc_mutex_lock(graph->mutex);
-        if (lock_rc != CFC_OK) {
-          return lock_rc;
-        }
-        return eval_rc;
+      need_relock = 1;
+      rc = eff->on_cleanup_fn(eff->userdata);
+      if (rc != CFC_OK) {
+        goto cleanup;
       }
-      lock_rc = cfc_mutex_lock(graph->mutex);
-      if (lock_rc != CFC_OK) {
-        return lock_rc;
+      need_relock = 0;
+      rc = cfc_mutex_lock(graph->mutex);
+      if (rc != CFC_OK) {
+        goto cleanup;
       }
+      *io_is_locked = 1;
     }
   }
 
@@ -565,49 +659,41 @@ cfc_eval_reactive_node(cfc_graph_node_t *node) {
   prev_tracker = graph->current_tracker;
   graph->current_tracker = node;
   node->is_evaluating = 1;
+  tracker_active = 1;
 
+  *io_is_locked = 0;
   rc = cfc_mutex_unlock(graph->mutex);
   if (rc != CFC_OK) {
-    node->is_evaluating = 0;
-    graph->current_tracker = prev_tracker;
-    return rc;
+    goto cleanup;
   }
+  need_relock = 1;
 
-  memset(&cloned_val, 0, sizeof(cloned_val));
   if (node->kind == CFC_NODE_COMPUTED) {
     comp = (cfc_computed_t *)node;
-    eval_rc = cfc_invoke_computed_unlocked(comp, &cloned_val);
-    if (eval_rc != CFC_OK) {
-      goto relock_after_eval_fail;
+    rc = cfc_invoke_computed_unlocked(comp, &cloned_val);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
+    has_cloned = 1;
   } else {
     eff = (cfc_effect_t *)node;
-    eval_rc = cfc_ui_dispatch(eff->has_dispatcher ? &eff->dispatcher : NULL,
-                              cfc_effect_task_runner_cb, eff);
-    if (eval_rc != CFC_OK) {
-      goto relock_after_eval_fail;
+    rc = cfc_ui_dispatch(eff->has_dispatcher ? &eff->dispatcher : NULL,
+                         cfc_effect_task_runner_cb, eff);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
   }
 
-  lock_rc = cfc_mutex_lock(graph->mutex);
-  if (lock_rc != CFC_OK) {
-    node->is_evaluating = 0;
-    graph->current_tracker = prev_tracker;
-    if (node->kind == CFC_NODE_COMPUTED) {
-      comp = (cfc_computed_t *)node;
-      if (comp->type == CFC_SIGNAL_TYPE_STRING && cloned_val.str_val != NULL) {
-        cfc_free_resolve_node_alloc(node, &nalloc);
-        free_rc = cfc_alloc_free_ptr(nalloc, cloned_val.str_val);
-        if (free_rc != CFC_OK) {
-          return free_rc;
-        }
-      }
-    }
-    return lock_rc;
+  need_relock = 0;
+  rc = cfc_mutex_lock(graph->mutex);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
+  *io_is_locked = 1;
 
   node->is_evaluating = 0;
   graph->current_tracker = prev_tracker;
+  tracker_active = 0;
 
   if (node->kind == CFC_NODE_COMPUTED) {
     comp = (cfc_computed_t *)node;
@@ -615,28 +701,36 @@ cfc_eval_reactive_node(cfc_graph_node_t *node) {
     old_val = comp->cached_value;
     comp->cached_value = cloned_val;
     comp->has_cached_value = 1;
+    has_cloned = 0;
     if (had_old != 0) {
       cfc_free_resolve_node_alloc(node, &nalloc);
       rc =
           cfc_payload_release(nalloc, comp->type, comp->destructor_fn, old_val);
       if (rc != CFC_OK) {
-        return rc;
+        goto cleanup;
       }
     }
   } else {
     eff = (cfc_effect_t *)node;
     eff->has_run = 1;
   }
-  return CFC_OK;
+  rc = CFC_OK;
 
-relock_after_eval_fail:;
-  node->is_evaluating = 0;
-  graph->current_tracker = prev_tracker;
-  lock_rc = cfc_mutex_lock(graph->mutex);
-  if (lock_rc != CFC_OK) {
-    return lock_rc;
+cleanup:
+  if (need_relock != 0) {
+    rc = cfc_sig_try_lock_destroy(graph->mutex, io_is_locked, rc);
   }
-  return eval_rc;
+  if (tracker_active != 0) {
+    node->is_evaluating = 0;
+    graph->current_tracker = prev_tracker;
+  }
+  if (has_cloned != 0) {
+    comp = (cfc_computed_t *)node;
+    cfc_free_resolve_node_alloc(node, &nalloc);
+    rc = cfc_payload_release_destroy(nalloc, comp->type, comp->destructor_fn,
+                                     cloned_val, rc);
+  }
+  return rc;
 }
 
 /**
@@ -644,12 +738,13 @@ relock_after_eval_fail:;
  * single root node or all batch_dirty nodes in graph (caller holds mutex).
  * @param graph Non-NULL graph context.
  * @param single_root Single modified root node, or NULL to flush batch_dirty.
+ * @param io_is_locked Non-NULL mutex lock-state flag (1 on entry).
  * @return CFC_OK on success, CFC_ERR_CYCLE on cycle, or percolated error.
  */
 static CFC_NO_DISCARD cfc_error_e
-cfc_graph_propagate(cfc_signal_graph_t *graph, cfc_graph_node_t *single_root) {
+cfc_graph_propagate(cfc_signal_graph_t *graph, cfc_graph_node_t *single_root,
+                    int *io_is_locked) {
   cfc_error_e rc;
-  cfc_error_e free_rc;
   const cfc_allocator_t *galloc;
   void *raw_sorted;
   cfc_graph_node_t **sorted;
@@ -666,10 +761,11 @@ cfc_graph_propagate(cfc_signal_graph_t *graph, cfc_graph_node_t *single_root) {
   }
 
   galloc = graph->has_custom_alloc ? &graph->custom_alloc : NULL;
+  raw_sorted = NULL;
   rc = cfc_alloc_malloc(galloc, graph->num_nodes * sizeof(cfc_graph_node_t *),
                         &raw_sorted);
   if (rc != CFC_OK) {
-    return rc;
+    goto cleanup;
   }
   sorted = (cfc_graph_node_t **)raw_sorted;
   sorted_count = 0;
@@ -677,7 +773,7 @@ cfc_graph_propagate(cfc_signal_graph_t *graph, cfc_graph_node_t *single_root) {
   if (single_root != NULL) {
     rc = cfc_dfs_topo(single_root, sorted, &sorted_count);
     if (rc != CFC_OK) {
-      goto fail_free_sorted;
+      goto cleanup;
     }
   } else {
     for (i = 0; i < graph->num_nodes; ++i) {
@@ -685,7 +781,7 @@ cfc_graph_propagate(cfc_signal_graph_t *graph, cfc_graph_node_t *single_root) {
         graph->nodes[i]->batch_dirty = 0;
         rc = cfc_dfs_topo(graph->nodes[i], sorted, &sorted_count);
         if (rc != CFC_OK) {
-          goto fail_free_sorted;
+          goto cleanup;
         }
       }
     }
@@ -694,21 +790,21 @@ cfc_graph_propagate(cfc_signal_graph_t *graph, cfc_graph_node_t *single_root) {
   for (i = sorted_count; i > 0; --i) {
     n = sorted[i - 1];
     if (n->kind == CFC_NODE_COMPUTED || n->kind == CFC_NODE_EFFECT) {
-      rc = cfc_eval_reactive_node(n);
+      rc = cfc_eval_reactive_node(n, io_is_locked);
       if (rc != CFC_OK) {
-        goto fail_free_sorted;
+        goto cleanup;
       }
     }
   }
+  rc = CFC_OK;
 
-  return cfc_alloc_free_ptr(galloc, sorted);
-
-fail_free_sorted:;
-  free_rc = cfc_alloc_free_ptr(galloc, sorted);
-  if (free_rc != CFC_OK) {
-    return free_rc;
+cleanup:
+  if (single_root == NULL) {
+    for (i = 0; i < graph->num_nodes; ++i) {
+      graph->nodes[i]->batch_dirty = 0;
+    }
   }
-  return rc;
+  return cfc_sig_free_acc_destroy(galloc, &raw_sorted, rc);
 }
 
 /**
@@ -755,7 +851,6 @@ CFC_NO_DISCARD cfc_error_e
 cfc_signal_graph_create(const cfc_allocator_t *alloc, cfc_sync_mode_e sync_mode,
                         cfc_signal_graph_t **out_graph) {
   cfc_error_e rc;
-  cfc_error_e clean_rc;
   void *raw;
   cfc_signal_graph_t *graph;
 
@@ -774,6 +869,7 @@ cfc_signal_graph_create(const cfc_allocator_t *alloc, cfc_sync_mode_e sync_mode,
     }
   }
 
+  raw = NULL;
   rc = cfc_alloc_calloc(alloc, 1, sizeof(cfc_signal_graph_t), &raw);
   if (rc != CFC_OK) {
     return rc;
@@ -787,15 +883,14 @@ cfc_signal_graph_create(const cfc_allocator_t *alloc, cfc_sync_mode_e sync_mode,
 
   rc = cfc_mutex_create(sync_mode, alloc, &graph->mutex);
   if (rc != CFC_OK) {
-    clean_rc = cfc_alloc_free_ptr(alloc, graph);
-    if (clean_rc != CFC_OK) {
-      return clean_rc;
-    }
-    return rc;
+    goto cleanup;
   }
 
   *out_graph = graph;
   return CFC_OK;
+
+cleanup:
+  return cfc_sig_free_acc_destroy(alloc, &raw, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e
@@ -806,6 +901,7 @@ cfc_signal_graph_destroy(cfc_signal_graph_t **graph) {
   cfc_allocator_t alloc_copy;
   const cfc_allocator_t *galloc;
   void *nodes_arr;
+  void *raw_inst;
 
   if (graph == NULL) {
     return CFC_ERR_INVAL;
@@ -818,32 +914,23 @@ cfc_signal_graph_destroy(cfc_signal_graph_t **graph) {
     return CFC_ERR_CONFLICT;
   }
 
-  has_alloc = inst->has_custom_alloc;
-  alloc_copy = inst->custom_alloc;
-  galloc = has_alloc ? &alloc_copy : NULL;
-
-  if (inst->nodes != NULL) {
-    nodes_arr = inst->nodes;
-    inst->nodes = NULL;
-    inst->cap_nodes = 0;
-    rc = cfc_alloc_free_ptr(galloc, nodes_arr);
-    if (rc != CFC_OK) {
-      return rc;
-    }
-  }
-
   rc = cfc_mutex_destroy(&inst->mutex);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-
-  rc = cfc_alloc_free_ptr(galloc, inst);
-  if (rc != CFC_OK) {
+  if (inst->mutex != NULL) {
     return rc;
   }
 
   *graph = NULL;
-  return CFC_OK;
+  has_alloc = inst->has_custom_alloc;
+  alloc_copy = inst->custom_alloc;
+  galloc = has_alloc ? &alloc_copy : NULL;
+
+  nodes_arr = inst->nodes;
+  inst->nodes = NULL;
+  inst->cap_nodes = 0;
+  rc = cfc_sig_free_acc_destroy(galloc, &nodes_arr, rc);
+
+  raw_inst = inst;
+  return cfc_sig_free_acc_destroy(galloc, &raw_inst, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e
@@ -876,9 +963,8 @@ CFC_NO_DISCARD cfc_error_e cfc_signal_graph_shutdown_default(void) {
 static CFC_NO_DISCARD cfc_error_e
 cfc_signal_scope_transition(cfc_signal_graph_t *graph, cfc_scope_op_e op) {
   cfc_error_e rc;
-  cfc_error_e prop_rc;
-  cfc_error_e unlock_rc;
   cfc_signal_graph_t *g;
+  int is_locked;
 
   rc = cfc_resolve_graph(graph, &g);
   if (rc != CFC_OK) {
@@ -888,19 +974,20 @@ cfc_signal_scope_transition(cfc_signal_graph_t *graph, cfc_scope_op_e op) {
   if (rc != CFC_OK) {
     return rc;
   }
+  is_locked = 1;
 
-  prop_rc = CFC_OK;
+  rc = CFC_OK;
   if (op == CFC_SCOPE_BATCH_BEGIN) {
     g->batch_depth += 1;
   } else if (op == CFC_SCOPE_BATCH_END) {
     if (g->batch_depth == 0) {
-      prop_rc = CFC_ERR_EMPTY_STACK;
+      rc = CFC_ERR_EMPTY_STACK;
     } else {
       g->batch_depth -= 1;
       if (g->batch_depth == 0) {
-        prop_rc = cfc_graph_propagate(g, NULL);
-        if (prop_rc != CFC_OK) {
-          goto unlock_and_ret;
+        rc = cfc_graph_propagate(g, NULL, &is_locked);
+        if (rc != CFC_OK) {
+          goto cleanup;
         }
       }
     }
@@ -908,18 +995,14 @@ cfc_signal_scope_transition(cfc_signal_graph_t *graph, cfc_scope_op_e op) {
     g->untracked_depth += 1;
   } else {
     if (g->untracked_depth == 0) {
-      prop_rc = CFC_ERR_EMPTY_STACK;
+      rc = CFC_ERR_EMPTY_STACK;
     } else {
       g->untracked_depth -= 1;
     }
   }
 
-unlock_and_ret:;
-  unlock_rc = cfc_mutex_unlock(g->mutex);
-  if (unlock_rc != CFC_OK) {
-    return unlock_rc;
-  }
-  return prop_rc;
+cleanup:
+  return cfc_sig_unlock_if_held_destroy(g->mutex, is_locked, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_signal_batch_begin(cfc_signal_graph_t *graph) {
@@ -988,17 +1071,111 @@ static CFC_NO_DISCARD cfc_error_e cfc_alloc_graph_node(
   return CFC_OK;
 }
 
+/**
+ * @brief Releases payload or invokes effect cleanup disposer for `node` while
+ * preserving `prev_err`.
+ * @param nalloc Optional node allocator pointer.
+ * @param node Non-NULL node being destroyed or rolled back.
+ * @param prev_err Previously accumulated error code.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_sig_release_node_payload_destroy(
+    const cfc_allocator_t *nalloc, cfc_graph_node_t *node,
+    cfc_error_e prev_err) {
+  cfc_signal_t *sig;
+  cfc_computed_t *comp;
+  cfc_effect_t *eff;
+
+  if (node->kind == CFC_NODE_SIGNAL) {
+    sig = (cfc_signal_t *)node;
+    return cfc_payload_release_destroy(nalloc, sig->type, sig->destructor_fn,
+                                       sig->value, prev_err);
+  }
+  if (node->kind == CFC_NODE_COMPUTED) {
+    comp = (cfc_computed_t *)node;
+    if (comp->has_cached_value != 0) {
+      return cfc_payload_release_destroy(nalloc, comp->type,
+                                         comp->destructor_fn,
+                                         comp->cached_value, prev_err);
+    }
+    return prev_err;
+  }
+  eff = (cfc_effect_t *)node;
+  if (eff->has_run != 0 && eff->on_cleanup_fn != NULL) {
+    return cfc_sig_err_acc_destroy(eff->on_cleanup_fn(eff->userdata), prev_err);
+  }
+  return prev_err;
+}
+
+/**
+ * @brief Rolls back a newly allocated reactive node on creation failure,
+ * unregistering it from `g` if registered, unlocking `g->mutex` if held,
+ * releasing any cloned/cached payload, freeing `node`, and preserving
+ * `prev_err`.
+ * @param g Non-NULL owning graph.
+ * @param node Non-NULL newly allocated signal, computed, or effect node.
+ * @param is_registered Non-zero if `node` was appended to `g->nodes[]`.
+ * @param is_locked Non-zero if caller currently holds `g->mutex`.
+ * @param prev_err Primary creation failure code.
+ * @return Earliest error encountered (`prev_err` when non-OK).
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_sig_rollback_new_node_destroy(
+    cfc_signal_graph_t *g, cfc_graph_node_t *node, int is_registered,
+    int is_locked, cfc_error_e prev_err) {
+  cfc_error_e rc;
+  const cfc_allocator_t *nalloc;
+  cfc_allocator_t nalloc_copy;
+  int has_nalloc;
+  void *raw_node;
+  void *str_raw;
+  cfc_signal_t *sig;
+
+  has_nalloc = 0;
+  if (node->has_node_alloc != 0) {
+    has_nalloc = 1;
+    nalloc_copy = node->node_alloc;
+  } else if (g->has_custom_alloc != 0) {
+    has_nalloc = 1;
+    nalloc_copy = g->custom_alloc;
+  } else {
+    memset(&nalloc_copy, 0, sizeof(nalloc_copy));
+  }
+  nalloc = has_nalloc ? &nalloc_copy : NULL;
+
+  rc = prev_err;
+  if (is_registered != 0) {
+    if (is_locked == 0) {
+      rc = cfc_sig_try_lock_destroy(g->mutex, &is_locked, rc);
+    }
+    rc = cfc_graph_unregister_node_destroy(g, node, rc);
+  }
+  rc = cfc_sig_unlock_if_held_destroy(g->mutex, is_locked, rc);
+
+  if (node->kind == CFC_NODE_SIGNAL) {
+    sig = (cfc_signal_t *)node;
+    if (sig->type == CFC_SIGNAL_TYPE_STRING) {
+      str_raw = (void *)sig->value.str_val;
+      rc = cfc_sig_free_acc_destroy(nalloc, &str_raw, rc);
+    }
+  } else {
+    rc = cfc_sig_release_node_payload_destroy(nalloc, node, rc);
+  }
+
+  raw_node = (void *)node;
+  return cfc_sig_free_acc_destroy(nalloc, &raw_node, rc);
+}
+
 CFC_NO_DISCARD cfc_error_e cfc_signal_create_in_graph(
     cfc_signal_graph_t *graph, cfc_signal_payload_u initial_val,
     cfc_signal_type_e type, const cfc_signal_options_t *opts,
     cfc_signal_t **out_sig) {
   cfc_error_e rc;
-  cfc_error_e unlock_rc;
-  cfc_error_e clean_rc;
   cfc_signal_graph_t *g;
   const cfc_allocator_t *nalloc;
   void *raw;
   cfc_signal_t *sig;
+  int is_locked;
+  int is_registered;
 
   if (out_sig == NULL) {
     return CFC_ERR_INVAL;
@@ -1022,47 +1199,38 @@ CFC_NO_DISCARD cfc_error_e cfc_signal_create_in_graph(
     sig->destructor_fn = opts->destructor_fn;
   }
 
+  is_locked = 0;
+  is_registered = 0;
+
   rc = cfc_payload_clone(nalloc, type, initial_val, &sig->value);
   if (rc != CFC_OK) {
-    goto fail_free_sig;
+    goto cleanup;
   }
 
   rc = cfc_mutex_lock(g->mutex);
   if (rc != CFC_OK) {
-    goto fail_free_payload;
+    goto cleanup;
   }
+  is_locked = 1;
 
   rc = cfc_graph_register_node(g, &sig->base);
   if (rc != CFC_OK) {
-    unlock_rc = cfc_mutex_unlock(g->mutex);
-    if (unlock_rc != CFC_OK) {
-      return unlock_rc;
-    }
-    goto fail_free_payload;
+    goto cleanup;
   }
+  is_registered = 1;
 
-  unlock_rc = cfc_mutex_unlock(g->mutex);
-  if (unlock_rc != CFC_OK) {
-    *out_sig = sig;
-    return unlock_rc;
+  is_locked = 0;
+  rc = cfc_mutex_unlock(g->mutex);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 
   *out_sig = sig;
   return CFC_OK;
 
-fail_free_payload:;
-  if (type == CFC_SIGNAL_TYPE_STRING && sig->value.str_val != NULL) {
-    clean_rc = cfc_alloc_free_ptr(nalloc, sig->value.str_val);
-    if (clean_rc != CFC_OK) {
-      return clean_rc;
-    }
-  }
-fail_free_sig:;
-  clean_rc = cfc_alloc_free_ptr(nalloc, sig);
-  if (clean_rc != CFC_OK) {
-    return clean_rc;
-  }
-  return rc;
+cleanup:
+  return cfc_sig_rollback_new_node_destroy(g, &sig->base, is_registered,
+                                           is_locked, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_signal_create(cfc_signal_payload_u initial_val,
@@ -1082,7 +1250,6 @@ CFC_NO_DISCARD cfc_error_e cfc_signal_create(cfc_signal_payload_u initial_val,
 static CFC_NO_DISCARD cfc_error_e cfc_signal_read_internal(
     cfc_signal_t *sig, int track, cfc_signal_payload_u *out_val) {
   cfc_error_e rc;
-  cfc_error_e unlock_rc;
   cfc_signal_graph_t *g;
 
   if (sig == NULL || out_val == NULL) {
@@ -1096,18 +1263,14 @@ static CFC_NO_DISCARD cfc_error_e cfc_signal_read_internal(
   if (track != 0 && g->current_tracker != NULL && g->untracked_depth == 0) {
     rc = cfc_node_add_dependent(&sig->base, g->current_tracker);
     if (rc != CFC_OK) {
-      goto unlock_out;
+      goto cleanup;
     }
   }
   *out_val = sig->value;
   rc = CFC_OK;
 
-unlock_out:;
-  unlock_rc = cfc_mutex_unlock(g->mutex);
-  if (unlock_rc != CFC_OK) {
-    return unlock_rc;
-  }
-  return rc;
+cleanup:
+  return cfc_sig_unlock_if_held_destroy(g->mutex, 1, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_signal_get(cfc_signal_t *sig,
@@ -1129,16 +1292,21 @@ CFC_NO_DISCARD cfc_error_e cfc_signal_get_type(const cfc_signal_t *sig,
   return CFC_OK;
 }
 
-CFC_NO_DISCARD cfc_error_e cfc_signal_set(cfc_signal_t *sig,
-                                          cfc_signal_payload_u new_val) {
+CFC_NO_DISCARD cfc_error_e cfc_signal_set_adopt(cfc_signal_t *sig,
+                                                cfc_signal_payload_u new_val,
+                                                cfc_bool_e *out_adopted) {
   cfc_error_e rc;
-  cfc_error_e unlock_rc;
   cfc_signal_graph_t *g;
   const cfc_allocator_t *nalloc;
   cfc_bool_e is_equal;
   cfc_signal_payload_u cloned;
   cfc_signal_payload_u old_val;
+  int is_locked;
 
+  if (out_adopted == NULL) {
+    return CFC_ERR_INVAL;
+  }
+  *out_adopted = CFC_FALSE;
   if (sig == NULL) {
     return CFC_ERR_INVAL;
   }
@@ -1149,40 +1317,50 @@ CFC_NO_DISCARD cfc_error_e cfc_signal_set(cfc_signal_t *sig,
   if (rc != CFC_OK) {
     return rc;
   }
+  is_locked = 1;
 
   is_equal = CFC_FALSE;
   rc = cfc_payload_equals(sig->type, sig->equality_fn, sig->value, new_val,
                           &is_equal);
   if (rc != CFC_OK) {
-    goto unlock_out;
+    goto cleanup;
   }
-  if (is_equal == CFC_FALSE) {
+  if (is_equal == CFC_TRUE) {
+    if (sig->type != CFC_SIGNAL_TYPE_POINTER ||
+        sig->value.ptr_val == new_val.ptr_val) {
+      *out_adopted = CFC_TRUE;
+    }
+  } else {
     rc = cfc_payload_clone(nalloc, sig->type, new_val, &cloned);
     if (rc != CFC_OK) {
-      goto unlock_out;
+      goto cleanup;
     }
     old_val = sig->value;
     sig->value = cloned;
-    rc = cfc_payload_release(nalloc, sig->type, sig->destructor_fn, old_val);
-    if (rc != CFC_OK) {
-      goto unlock_out;
-    }
+    *out_adopted = CFC_TRUE;
     if (g->batch_depth > 0) {
       sig->base.batch_dirty = 1;
-    } else {
-      rc = cfc_graph_propagate(g, &sig->base);
+    }
+    rc = cfc_payload_release(nalloc, sig->type, sig->destructor_fn, old_val);
+    if (rc != CFC_OK) {
+      goto cleanup;
+    }
+    if (g->batch_depth == 0) {
+      rc = cfc_graph_propagate(g, &sig->base, &is_locked);
       if (rc != CFC_OK) {
-        goto unlock_out;
+        goto cleanup;
       }
     }
   }
 
-unlock_out:;
-  unlock_rc = cfc_mutex_unlock(g->mutex);
-  if (unlock_rc != CFC_OK) {
-    return unlock_rc;
-  }
-  return rc;
+cleanup:
+  return cfc_sig_unlock_if_held_destroy(g->mutex, is_locked, rc);
+}
+
+CFC_NO_DISCARD cfc_error_e cfc_signal_set(cfc_signal_t *sig,
+                                          cfc_signal_payload_u new_val) {
+  cfc_bool_e adopted;
+  return cfc_signal_set_adopt(sig, new_val, &adopted);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_signal_update(cfc_signal_t *sig,
@@ -1210,37 +1388,28 @@ CFC_NO_DISCARD cfc_error_e cfc_signal_update(cfc_signal_t *sig,
 /**
  * @brief Shared tear-down logic for signal, computed, and effect nodes.
  * @param node Non-NULL node to unregister, release payload/cleanup, and free.
- * @return CFC_OK on success, or percolated cleanup/destructor/sync/free error.
+ * @param handle_ref Non-NULL caller handle pointer cleared to NULL once
+ * `g->mutex` is locked and teardown commences.
+ * @return CFC_OK on success, or earliest cleanup/destructor/sync/free error.
  */
 static CFC_NO_DISCARD cfc_error_e
-cfc_reactive_node_destroy(cfc_graph_node_t *node) {
+cfc_reactive_node_destroy(cfc_graph_node_t *node, void **handle_ref) {
   cfc_error_e rc;
-  cfc_error_e unlock_rc;
   cfc_signal_graph_t *g;
   const cfc_allocator_t *nalloc;
   int has_nalloc;
   cfc_allocator_t nalloc_copy;
-  cfc_signal_t *sig;
-  cfc_computed_t *comp;
-  cfc_effect_t *eff;
+  void *raw_node;
 
   g = node->graph;
   rc = cfc_mutex_lock(g->mutex);
   if (rc != CFC_OK) {
     return rc;
   }
-  rc = cfc_graph_unregister_node(g, node);
-  if (rc != CFC_OK) {
-    unlock_rc = cfc_mutex_unlock(g->mutex);
-    if (unlock_rc != CFC_OK) {
-      return unlock_rc;
-    }
-    return rc;
+  if (node->is_evaluating != 0) {
+    return cfc_sig_unlock_if_held_destroy(g->mutex, 1, CFC_ERR_CONFLICT);
   }
-  unlock_rc = cfc_mutex_unlock(g->mutex);
-  if (unlock_rc != CFC_OK) {
-    return unlock_rc;
-  }
+  *handle_ref = NULL;
 
   has_nalloc = 0;
   if (node->has_node_alloc != 0) {
@@ -1254,34 +1423,14 @@ cfc_reactive_node_destroy(cfc_graph_node_t *node) {
   }
   nalloc = has_nalloc ? &nalloc_copy : NULL;
 
-  if (node->kind == CFC_NODE_SIGNAL) {
-    sig = (cfc_signal_t *)node;
-    rc = cfc_payload_release(nalloc, sig->type, sig->destructor_fn, sig->value);
-    if (rc != CFC_OK) {
-      return rc;
-    }
-  } else if (node->kind == CFC_NODE_COMPUTED) {
-    comp = (cfc_computed_t *)node;
-    rc = cfc_payload_release(nalloc, comp->type, comp->destructor_fn,
-                             comp->cached_value);
-    if (rc != CFC_OK) {
-      return rc;
-    }
-  } else {
-    eff = (cfc_effect_t *)node;
-    if (eff->on_cleanup_fn != NULL) {
-      rc = eff->on_cleanup_fn(eff->userdata);
-      if (rc != CFC_OK) {
-        return rc;
-      }
-    }
-  }
-
-  return cfc_alloc_free_ptr(nalloc, node);
+  rc = cfc_graph_unregister_node_destroy(g, node, CFC_OK);
+  rc = cfc_sig_unlock_if_held_destroy(g->mutex, 1, rc);
+  rc = cfc_sig_release_node_payload_destroy(nalloc, node, rc);
+  raw_node = (void *)node;
+  return cfc_sig_free_acc_destroy(nalloc, &raw_node, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_signal_destroy(cfc_signal_t **sig) {
-  cfc_error_e rc;
   cfc_signal_t *inst;
   if (sig == NULL) {
     return CFC_ERR_INVAL;
@@ -1290,12 +1439,7 @@ CFC_NO_DISCARD cfc_error_e cfc_signal_destroy(cfc_signal_t **sig) {
   if (inst == NULL) {
     return CFC_OK;
   }
-  rc = cfc_reactive_node_destroy(&inst->base);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  *sig = NULL;
-  return CFC_OK;
+  return cfc_reactive_node_destroy(&inst->base, (void **)sig);
 }
 
 /* --- Ergonomic Typed Signal Helpers --- */
@@ -1528,48 +1672,39 @@ CFC_NO_DISCARD cfc_error_e cfc_signal_ptr_set(cfc_signal_t *sig,
 static CFC_NO_DISCARD cfc_error_e
 cfc_register_and_initial_eval(cfc_signal_graph_t *g, cfc_graph_node_t *node) {
   cfc_error_e rc;
-  cfc_error_e unlock_rc;
-  cfc_error_e free_rc;
-  const cfc_allocator_t *nalloc;
+  int is_locked;
+  int is_registered;
 
-  cfc_free_resolve_node_alloc(node, &nalloc);
+  is_locked = 0;
+  is_registered = 0;
+
   rc = cfc_mutex_lock(g->mutex);
   if (rc != CFC_OK) {
-    goto fail_free_node;
+    goto cleanup;
   }
+  is_locked = 1;
 
   rc = cfc_graph_register_node(g, node);
   if (rc != CFC_OK) {
-    goto fail_unlock_and_free;
+    goto cleanup;
   }
+  is_registered = 1;
 
-  rc = cfc_eval_reactive_node(node);
+  rc = cfc_eval_reactive_node(node, &is_locked);
   if (rc != CFC_OK) {
-    cfc_free_detach_new_node(g, node);
-    goto fail_unlock_and_free;
+    goto cleanup;
   }
 
-  unlock_rc = cfc_mutex_unlock(g->mutex);
-  if (unlock_rc != CFC_OK) {
-    return unlock_rc;
+  is_locked = 0;
+  rc = cfc_mutex_unlock(g->mutex);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
   return CFC_OK;
 
-fail_unlock_and_free:;
-  unlock_rc = cfc_mutex_unlock(g->mutex);
-  if (unlock_rc != CFC_OK) {
-    free_rc = cfc_alloc_free_ptr(nalloc, node);
-    if (free_rc != CFC_OK) {
-      return free_rc;
-    }
-    return unlock_rc;
-  }
-fail_free_node:;
-  free_rc = cfc_alloc_free_ptr(nalloc, node);
-  if (free_rc != CFC_OK) {
-    return free_rc;
-  }
-  return rc;
+cleanup:
+  return cfc_sig_rollback_new_node_destroy(g, node, is_registered, is_locked,
+                                           rc);
 }
 
 /**
@@ -1657,7 +1792,6 @@ CFC_NO_DISCARD cfc_error_e cfc_computed_create(cfc_compute_fn compute_fn,
 static CFC_NO_DISCARD cfc_error_e cfc_computed_read_internal(
     cfc_computed_t *comp, int track, cfc_signal_payload_u *out_val) {
   cfc_error_e rc;
-  cfc_error_e unlock_rc;
   cfc_signal_graph_t *g;
 
   if (comp == NULL || out_val == NULL) {
@@ -1670,23 +1804,19 @@ static CFC_NO_DISCARD cfc_error_e cfc_computed_read_internal(
   }
   if (comp->base.is_evaluating != 0) {
     rc = CFC_ERR_CYCLE;
-    goto unlock_out;
+    goto cleanup;
   }
   if (track != 0 && g->current_tracker != NULL && g->untracked_depth == 0) {
     rc = cfc_node_add_dependent(&comp->base, g->current_tracker);
     if (rc != CFC_OK) {
-      goto unlock_out;
+      goto cleanup;
     }
   }
   *out_val = comp->cached_value;
   rc = CFC_OK;
 
-unlock_out:;
-  unlock_rc = cfc_mutex_unlock(g->mutex);
-  if (unlock_rc != CFC_OK) {
-    return unlock_rc;
-  }
-  return rc;
+cleanup:
+  return cfc_sig_unlock_if_held_destroy(g->mutex, 1, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_computed_get(cfc_computed_t *comp,
@@ -1765,7 +1895,6 @@ CFC_NO_DISCARD cfc_error_e cfc_computed_bool_get(cfc_computed_t *comp,
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_computed_destroy(cfc_computed_t **comp) {
-  cfc_error_e rc;
   cfc_computed_t *inst;
   if (comp == NULL) {
     return CFC_ERR_INVAL;
@@ -1774,12 +1903,7 @@ CFC_NO_DISCARD cfc_error_e cfc_computed_destroy(cfc_computed_t **comp) {
   if (inst == NULL) {
     return CFC_OK;
   }
-  rc = cfc_reactive_node_destroy(&inst->base);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  *comp = NULL;
-  return CFC_OK;
+  return cfc_reactive_node_destroy(&inst->base, (void **)comp);
 }
 
 /* ========================================================================== */
@@ -1795,10 +1919,13 @@ CFC_NO_DISCARD cfc_error_e cfc_effect_create_in_graph(
   void *raw;
   cfc_effect_t *eff;
 
-  if (out_effect == NULL || effect_fn == NULL) {
+  if (out_effect == NULL) {
     return CFC_ERR_INVAL;
   }
   *out_effect = NULL;
+  if (effect_fn == NULL) {
+    return CFC_ERR_INVAL;
+  }
   rc = cfc_validate_type_and_opts(CFC_SIGNAL_TYPE_INT32, opts);
   if (rc != CFC_OK) {
     return rc;
@@ -1834,7 +1961,6 @@ cfc_effect_create(cfc_effect_fn effect_fn, cfc_effect_cleanup_fn on_cleanup_fn,
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_effect_destroy(cfc_effect_t **effect) {
-  cfc_error_e rc;
   cfc_effect_t *inst;
   if (effect == NULL) {
     return CFC_ERR_INVAL;
@@ -1843,10 +1969,5 @@ CFC_NO_DISCARD cfc_error_e cfc_effect_destroy(cfc_effect_t **effect) {
   if (inst == NULL) {
     return CFC_OK;
   }
-  rc = cfc_reactive_node_destroy(&inst->base);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  *effect = NULL;
-  return CFC_OK;
+  return cfc_reactive_node_destroy(&inst->base, (void **)effect);
 }

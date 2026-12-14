@@ -95,21 +95,24 @@ static CFC_NO_DISCARD cfc_error_e cfc_wiz_emit_signals(cfc_wizard_t *wizard) {
     }
   }
 
-  rc = cfc_signal_int32_set(wizard->current_index_signal,
-                            (int32_t)wizard->current_index);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  rc = cfc_signal_bool_set(wizard->can_prev_signal, can_prev);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  rc = cfc_signal_bool_set(wizard->can_next_signal, can_next);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  return cfc_signal_bool_set(wizard->is_complete_signal, wizard->is_complete);
+  rc = cfc_form_sig_i32_acc_destroy(wizard->current_index_signal,
+                                    (int32_t)wizard->current_index, CFC_OK);
+  rc = cfc_form_sig_bool_acc_destroy(wizard->can_prev_signal, can_prev, rc);
+  rc = cfc_form_sig_bool_acc_destroy(wizard->can_next_signal, can_next, rc);
+  return cfc_form_sig_bool_acc_destroy(wizard->is_complete_signal,
+                                       wizard->is_complete, rc);
 #endif
+}
+
+/**
+ * @brief Emits wizard signals while preserving `prev_err`.
+ * @param wizard Non-NULL wizard handle.
+ * @param prev_err Previously accumulated error.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_wiz_emit_acc_destroy(cfc_wizard_t *wizard, cfc_error_e prev_err) {
+  return cfc_form_err_acc_destroy(cfc_wiz_emit_signals(wizard), prev_err);
 }
 
 /**
@@ -206,7 +209,7 @@ CFC_NO_DISCARD cfc_error_e cfc_wizard_create(const cfc_wizard_config_t *config,
   rc = cfc_signal_create_in_graph(graph, sval, CFC_SIGNAL_TYPE_INT32, &sopts,
                                   &wiz->current_index_signal);
   if (rc != CFC_OK) {
-    return cfc_wiz_create_rollback_destroy(&wiz, rc);
+    goto cleanup;
   }
 
   memset(&sval, 0, sizeof(sval));
@@ -214,24 +217,29 @@ CFC_NO_DISCARD cfc_error_e cfc_wizard_create(const cfc_wizard_config_t *config,
   rc = cfc_signal_create_in_graph(graph, sval, CFC_SIGNAL_TYPE_BOOL, &sopts,
                                   &wiz->can_next_signal);
   if (rc != CFC_OK) {
-    return cfc_wiz_create_rollback_destroy(&wiz, rc);
+    goto cleanup;
   }
 
   rc = cfc_signal_create_in_graph(graph, sval, CFC_SIGNAL_TYPE_BOOL, &sopts,
                                   &wiz->can_prev_signal);
   if (rc != CFC_OK) {
-    return cfc_wiz_create_rollback_destroy(&wiz, rc);
+    goto cleanup;
   }
 
   rc = cfc_signal_create_in_graph(graph, sval, CFC_SIGNAL_TYPE_BOOL, &sopts,
                                   &wiz->is_complete_signal);
   if (rc != CFC_OK) {
-    return cfc_wiz_create_rollback_destroy(&wiz, rc);
+    goto cleanup;
   }
 #endif
 
   *out_wizard = wiz;
   return CFC_OK;
+
+#ifndef CFC_NO_SIGNALS
+cleanup:
+  return cfc_wiz_create_rollback_destroy(&wiz, rc);
+#endif
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_wizard_destroy(cfc_wizard_t **wizard) {
@@ -333,14 +341,18 @@ CFC_NO_DISCARD cfc_error_e cfc_wizard_add_page(cfc_wizard_t *wizard,
   form_group->parent_ctx = wizard;
   rc = cfc_wiz_emit_signals(wizard);
   if (rc != CFC_OK) {
-    wizard->count -= 1u;
-    wizard->is_complete = prev_complete;
-    form_group->parent_cb = NULL;
-    form_group->parent_ctx = NULL;
-    raw = (void *)dup_id;
-    return cfc_form_free_acc_destroy(wizard->alloc, &raw, rc);
+    goto cleanup;
   }
   return CFC_OK;
+
+cleanup:
+  wizard->count -= 1u;
+  wizard->is_complete = prev_complete;
+  form_group->parent_cb = NULL;
+  form_group->parent_ctx = NULL;
+  rc = cfc_wiz_emit_acc_destroy(wizard, rc);
+  raw = (void *)dup_id;
+  return cfc_form_free_acc_destroy(wizard->alloc, &raw, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_wizard_get_page_count(const cfc_wizard_t *wizard,

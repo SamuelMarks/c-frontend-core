@@ -23,14 +23,8 @@ static cfc_bool_e g_owns_default_i18n = CFC_FALSE;
 /* Error Accumulation, ASCII Case, & `c-fs` / `cdd-c` Cleanup Helpers         */
 /* ========================================================================== */
 
-/**
- * @brief Preserves the earliest non-OK `cfc_error_e`.
- * @param cur_err Newly observed status.
- * @param prev_err Previously accumulated status.
- * @return `prev_err` if non-OK, otherwise `cur_err`.
- */
-static CFC_NO_DISCARD cfc_error_e
-cfc_i18n_err_acc_destroy(cfc_error_e cur_err, cfc_error_e prev_err) {
+CFC_NO_DISCARD cfc_error_e cfc_i18n_err_acc_destroy(cfc_error_e cur_err,
+                                                    cfc_error_e prev_err) {
   return (prev_err != CFC_OK) ? prev_err : cur_err;
 }
 
@@ -167,32 +161,33 @@ static CFC_NO_DISCARD cfc_error_e cfc_i18n_cfs_init_utf8(
   cfc_error_e rc;
 
   cfs_path_init(out_path);
+  raw_w = NULL;
   req = 0u;
   cfs_rc = cfs_utf8_to_utf16(utf8_path, NULL, 0u, &req);
   if (cfs_rc != cfs_errc_success) {
-    cfs_path_destroy(out_path);
-    return cfc_i18n_map_cfs_io_destroy(cfs_rc);
+    rc = cfc_i18n_map_cfs_io_destroy(cfs_rc);
+    goto cleanup;
   }
-  raw_w = NULL;
   rc = cfc_alloc_malloc(alloc, req * sizeof(wchar_t), &raw_w);
   if (rc != CFC_OK) {
-    cfs_path_destroy(out_path);
-    return rc;
+    goto cleanup;
   }
   wbuf = (wchar_t *)raw_w;
   cfs_rc = cfs_utf8_to_utf16(utf8_path, wbuf, req, NULL);
   if (cfs_rc != cfs_errc_success) {
-    cfs_path_destroy(out_path);
-    return cfc_i18n_free_acc_destroy(alloc, &raw_w,
-                                     cfc_i18n_map_cfs_io_destroy(cfs_rc));
+    rc = cfc_i18n_map_cfs_io_destroy(cfs_rc);
+    goto cleanup;
   }
   cfs_rc = cfs_path_init_str(out_path, wbuf);
   if (cfs_rc != cfs_errc_success) {
-    cfs_path_destroy(out_path);
-    return cfc_i18n_free_acc_destroy(alloc, &raw_w,
-                                     cfc_i18n_map_cfs_io_destroy(cfs_rc));
+    rc = cfc_i18n_map_cfs_io_destroy(cfs_rc);
+    goto cleanup;
   }
   return cfc_i18n_free_acc_destroy(alloc, &raw_w, CFC_OK);
+
+cleanup:
+  cfs_path_destroy(out_path);
+  return cfc_i18n_free_acc_destroy(alloc, &raw_w, rc);
 #else
   char *dup_path;
   cfc_error_e rc;
@@ -268,6 +263,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_i18n_fopen(const char *path,
                                                  FILE **out_fp) {
   FILE *fp;
 
+  *out_fp = NULL;
   fp = NULL;
 #if defined(_MSC_VER)
   if (fopen_s(&fp, path, mode) != 0) {
@@ -284,14 +280,22 @@ static CFC_NO_DISCARD cfc_error_e cfc_i18n_fopen(const char *path,
 }
 
 /**
- * @brief Closes a non-NULL `FILE *` while preserving `prev_err`.
- * @param fp Non-NULL open `FILE *`.
+ * @brief Closes `*fp_ptr` when non-NULL, zeroes `*fp_ptr`, and preserves
+ * `prev_err`.
+ * @param fp_ptr Non-NULL address of `FILE *` handle.
  * @param prev_err Previously accumulated error.
  * @return `prev_err`.
  */
 static CFC_NO_DISCARD cfc_error_e
-cfc_i18n_fclose_destroy(FILE *fp, cfc_error_e prev_err) {
+cfc_i18n_fclose_opt_destroy(FILE **fp_ptr, cfc_error_e prev_err) {
+  FILE *fp;
   int cr;
+
+  fp = *fp_ptr;
+  *fp_ptr = NULL;
+  if (fp == NULL) {
+    return prev_err;
+  }
   cr = fclose(fp);
   return (cfc_error_e)((int)prev_err + (cr * 0));
 }
@@ -461,11 +465,11 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_create(const cfc_i18n_config_t *config,
 
   rc = cfc_strdup(inst->alloc, init_loc, &inst->locale);
   if (rc != CFC_OK) {
-    return cfc_i18n_create_rollback_destroy(&inst, rc);
+    goto cleanup;
   }
   rc = cfc_strdup(inst->alloc, init_fb, &inst->fallback_locale);
   if (rc != CFC_OK) {
-    return cfc_i18n_create_rollback_destroy(&inst, rc);
+    goto cleanup;
   }
   rc = cfc_i18n_eval_rtl_destroy(inst->locale, &inst->is_rtl);
 
@@ -485,7 +489,7 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_create(const cfc_i18n_config_t *config,
                                    &inst->locale_signal),
         rc);
     if (rc != CFC_OK) {
-      return cfc_i18n_create_rollback_destroy(&inst, rc);
+      goto cleanup;
     }
 
     memset(&pay, 0, sizeof(pay));
@@ -494,15 +498,16 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_create(const cfc_i18n_config_t *config,
                                     CFC_SIGNAL_TYPE_BOOL, &sopts,
                                     &inst->rtl_signal);
     if (rc != CFC_OK) {
-      return cfc_i18n_create_rollback_destroy(&inst, rc);
+      goto cleanup;
     }
   }
-  *out_i18n = inst;
-  return CFC_OK;
-#else
+#endif
+
   *out_i18n = inst;
   return rc;
-#endif
+
+cleanup:
+  return cfc_i18n_create_rollback_destroy(&inst, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_i18n_destroy(cfc_i18n_t **i18n) {
@@ -623,6 +628,12 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_set_locale(cfc_i18n_t *i18n,
   cfc_bool_e new_rtl;
   void *old_raw;
   cfc_error_e rc;
+#ifndef CFC_NO_SIGNALS
+  cfc_signal_payload_u pay_loc;
+  cfc_signal_payload_u pay_rtl;
+  cfc_signal_payload_u old_pay;
+  cfc_bool_e loc_emitted;
+#endif
 
   if (i18n == NULL || locale == NULL || locale[0] == '\0') {
     return CFC_ERR_INVAL;
@@ -640,31 +651,21 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_set_locale(cfc_i18n_t *i18n,
   rc = cfc_i18n_eval_rtl_destroy(dup_loc, &new_rtl);
 
 #ifndef CFC_NO_SIGNALS
-  {
-    cfc_signal_payload_u pay_loc;
-    cfc_signal_payload_u pay_rtl;
-    cfc_signal_payload_u old_pay;
+  loc_emitted = CFC_FALSE;
+  memset(&pay_loc, 0, sizeof(pay_loc));
+  pay_loc.str_val = dup_loc;
+  rc = cfc_i18n_err_acc_destroy(cfc_signal_set(i18n->locale_signal, pay_loc),
+                                rc);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  loc_emitted = CFC_TRUE;
 
-    memset(&pay_loc, 0, sizeof(pay_loc));
-    pay_loc.str_val = dup_loc;
-    rc = cfc_i18n_err_acc_destroy(cfc_signal_set(i18n->locale_signal, pay_loc),
-                                  rc);
-    if (rc != CFC_OK) {
-      old_raw = (void *)dup_loc;
-      return cfc_i18n_free_acc_destroy(i18n->alloc, &old_raw, rc);
-    }
-
-    memset(&pay_rtl, 0, sizeof(pay_rtl));
-    pay_rtl.bool_val = new_rtl;
-    rc = cfc_signal_set(i18n->rtl_signal, pay_rtl);
-    if (rc != CFC_OK) {
-      memset(&old_pay, 0, sizeof(old_pay));
-      old_pay.str_val = i18n->locale;
-      old_raw = (void *)dup_loc;
-      return cfc_i18n_free_acc_destroy(
-          i18n->alloc, &old_raw,
-          cfc_i18n_sig_rollback_destroy(i18n->locale_signal, old_pay, rc));
-    }
+  memset(&pay_rtl, 0, sizeof(pay_rtl));
+  pay_rtl.bool_val = new_rtl;
+  rc = cfc_signal_set(i18n->rtl_signal, pay_rtl);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 #endif
 
@@ -672,6 +673,17 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_set_locale(cfc_i18n_t *i18n,
   i18n->locale = dup_loc;
   i18n->is_rtl = new_rtl;
   return cfc_i18n_free_acc_destroy(i18n->alloc, &old_raw, rc);
+
+#ifndef CFC_NO_SIGNALS
+cleanup:
+  if (loc_emitted == CFC_TRUE) {
+    memset(&old_pay, 0, sizeof(old_pay));
+    old_pay.str_val = i18n->locale;
+    rc = cfc_i18n_sig_rollback_destroy(i18n->locale_signal, old_pay, rc);
+  }
+  old_raw = (void *)dup_loc;
+  return cfc_i18n_free_acc_destroy(i18n->alloc, &old_raw, rc);
+#endif
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_i18n_get_locale(const cfc_i18n_t *i18n,
@@ -838,9 +850,7 @@ cfc_i18n_catalog_put(const cfc_allocator_t *alloc, cfc_i18n_catalog_t *cat,
     rc = cfc_alloc_realloc(alloc, cat->entries,
                            new_cap * sizeof(cfc_i18n_entry_t), &raw);
     if (rc != CFC_OK) {
-      void *vraw;
-      vraw = (void *)dup_val;
-      return cfc_i18n_free_acc_destroy(alloc, &vraw, rc);
+      goto cleanup;
     }
     cat->entries = (cfc_i18n_entry_t *)raw;
     cat->cap = new_cap;
@@ -849,15 +859,17 @@ cfc_i18n_catalog_put(const cfc_allocator_t *alloc, cfc_i18n_catalog_t *cat,
   dup_key = NULL;
   rc = cfc_strdup(alloc, key, &dup_key);
   if (rc != CFC_OK) {
-    void *vraw;
-    vraw = (void *)dup_val;
-    return cfc_i18n_free_acc_destroy(alloc, &vraw, rc);
+    goto cleanup;
   }
 
   cat->entries[cat->count].key = dup_key;
   cat->entries[cat->count].value = dup_val;
   cat->count += 1u;
   return CFC_OK;
+
+cleanup:
+  raw = (void *)dup_val;
+  return cfc_i18n_free_acc_destroy(alloc, &raw, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_i18n_set(cfc_i18n_t *i18n, const char *locale,
@@ -903,6 +915,7 @@ cfc_i18n_flatten_json_obj(const cfc_allocator_t *alloc, cfc_i18n_catalog_t *cat,
   const char *eff_key;
   cfc_error_e rc;
 
+  kraw = NULL;
   plen = (prefix != NULL) ? strlen(prefix) : 0u;
   for (i = 0u; i < obj->count; ++i) {
     subkey = obj->names[i];
@@ -914,7 +927,6 @@ cfc_i18n_flatten_json_obj(const cfc_allocator_t *alloc, cfc_i18n_catalog_t *cat,
       return CFC_ERR_PARSE;
     }
 
-    kraw = NULL;
     if (prefix == NULL) {
       eff_key = subkey;
     } else {
@@ -933,12 +945,12 @@ cfc_i18n_flatten_json_obj(const cfc_allocator_t *alloc, cfc_i18n_catalog_t *cat,
     if (child->type == JSONString) {
       rc = cfc_i18n_catalog_put(alloc, cat, eff_key, child->string_val);
       if (rc != CFC_OK) {
-        return cfc_i18n_free_acc_destroy(alloc, &kraw, rc);
+        goto cleanup;
       }
     } else {
       rc = cfc_i18n_flatten_json_obj(alloc, cat, eff_key, child->object_val);
       if (rc != CFC_OK) {
-        return cfc_i18n_free_acc_destroy(alloc, &kraw, rc);
+        goto cleanup;
       }
     }
     rc = cfc_i18n_free_acc_destroy(alloc, &kraw, CFC_OK);
@@ -947,6 +959,9 @@ cfc_i18n_flatten_json_obj(const cfc_allocator_t *alloc, cfc_i18n_catalog_t *cat,
     }
   }
   return CFC_OK;
+
+cleanup:
+  return cfc_i18n_free_acc_destroy(alloc, &kraw, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_i18n_load_catalog_json(cfc_i18n_t *i18n,
@@ -968,20 +983,43 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_load_catalog_json(cfc_i18n_t *i18n,
     return cfc_i18n_map_cdd_err_destroy(cdd_rc);
   }
   if (root_val->type != JSONObject) {
-    return cfc_i18n_json_val_destroy(root_val, CFC_ERR_PARSE);
+    rc = CFC_ERR_PARSE;
+    goto cleanup;
   }
 
   cat = NULL;
   rc = cfc_i18n_ensure_catalog(i18n, locale, &cat);
   if (rc != CFC_OK) {
-    cfc_error_e clean_rc;
-    clean_rc = cfc_i18n_json_val_destroy(root_val, rc);
-    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+    goto cleanup;
   }
 
-  return cfc_i18n_json_val_destroy(
-      root_val,
-      cfc_i18n_flatten_json_obj(i18n->alloc, cat, NULL, root_val->object_val));
+  rc = cfc_i18n_flatten_json_obj(i18n->alloc, cat, NULL, root_val->object_val);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+
+cleanup:
+  return cfc_i18n_json_val_destroy(root_val, rc);
+}
+
+/**
+ * @brief Queries `cfs_file_size` on `cpath` and maps failures to `CFC_ERR_IO`.
+ * @param cpath Non-NULL initialized `cfs_path`.
+ * @param out_fsz Non-NULL output receiving byte length.
+ * @return `CFC_OK` or `CFC_ERR_IO`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_i18n_cfs_file_size_destroy(const cfs_path *cpath, cfs_uintmax_t *out_fsz) {
+  cfs_error_code ec;
+  cfs_errc cfs_rc;
+
+  *out_fsz = (cfs_uintmax_t)0u;
+  memset(&ec, 0, sizeof(ec));
+  cfs_rc = cfs_file_size(cpath, out_fsz, &ec);
+  if (cfs_rc != cfs_errc_success) {
+    return cfc_i18n_map_cfs_io_destroy(cfs_rc);
+  }
+  return CFC_OK;
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_i18n_load_catalog_file(cfc_i18n_t *i18n,
@@ -990,8 +1028,6 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_load_catalog_file(cfc_i18n_t *i18n,
   cfs_path cpath;
   cfs_bool exists;
   cfs_uintmax_t fsz;
-  cfs_error_code ec;
-  cfs_errc cfs_rc;
   FILE *fp;
   void *raw;
   char *buf;
@@ -1007,37 +1043,29 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_load_catalog_file(cfc_i18n_t *i18n,
   if (rc != CFC_OK) {
     return rc;
   }
+  fp = NULL;
+  raw = NULL;
   exists = cfs_false;
   rc = cfc_i18n_cfs_exists_destroy(&cpath, &exists);
   if (exists == cfs_false) {
-    return cfc_i18n_cfs_path_destroy(
-        i18n->alloc, &cpath, cfc_i18n_err_acc_destroy(CFC_ERR_NOT_FOUND, rc));
+    rc = cfc_i18n_err_acc_destroy(CFC_ERR_NOT_FOUND, rc);
+    goto cleanup;
   }
 
-  memset(&ec, 0, sizeof(ec));
   fsz = (cfs_uintmax_t)0u;
-  cfs_rc = cfs_file_size(&cpath, &fsz, &ec);
-  if (cfs_rc != cfs_errc_success) {
-    return cfc_i18n_cfs_path_destroy(i18n->alloc, &cpath,
-                                     cfc_i18n_map_cfs_io_destroy(cfs_rc));
-  }
-  rc = cfc_i18n_cfs_path_destroy(i18n->alloc, &cpath, CFC_OK);
+  rc = cfc_i18n_cfs_file_size_destroy(&cpath, &fsz);
   if (rc != CFC_OK) {
-    return rc;
+    goto cleanup;
   }
 
-  fp = NULL;
   rc = cfc_i18n_fopen(file_path, "rb", &fp);
   if (rc != CFC_OK) {
-    return rc;
+    goto cleanup;
   }
 
-  raw = NULL;
   rc = cfc_alloc_malloc(i18n->alloc, (size_t)fsz + 1u, &raw);
   if (rc != CFC_OK) {
-    cfc_error_e clean_rc;
-    clean_rc = cfc_i18n_fclose_destroy(fp, rc);
-    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+    goto cleanup;
   }
   buf = (char *)raw;
   nread = 0u;
@@ -1045,12 +1073,16 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_load_catalog_file(cfc_i18n_t *i18n,
     nread = fread(buf, 1u, (size_t)fsz, fp);
   }
   buf[nread] = '\0';
-  rc = cfc_i18n_fclose_destroy(fp, CFC_OK);
+  rc = cfc_i18n_fclose_opt_destroy(&fp, CFC_OK);
+  rc = cfc_i18n_load_catalog_json(i18n, locale, buf);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
 
-  return cfc_i18n_free_acc_destroy(
-      i18n->alloc, &raw,
-      cfc_i18n_err_acc_destroy(cfc_i18n_load_catalog_json(i18n, locale, buf),
-                               rc));
+cleanup:
+  rc = cfc_i18n_fclose_opt_destroy(&fp, rc);
+  rc = cfc_i18n_free_acc_destroy(i18n->alloc, &raw, rc);
+  return cfc_i18n_cfs_path_destroy(i18n->alloc, &cpath, rc);
 }
 
 /**

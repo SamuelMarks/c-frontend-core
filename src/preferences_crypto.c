@@ -28,6 +28,22 @@ CFC_NO_DISCARD cfc_error_e cfc_secure_zero(void *buf, size_t len) {
   return CFC_OK;
 }
 
+CFC_NO_DISCARD cfc_error_e cfc_pref_scrub_free_str_destroy(
+    const cfc_allocator_t *alloc, char **str_ptr, cfc_error_e prev_err) {
+  char *s;
+  void *raw;
+
+  s = *str_ptr;
+  *str_ptr = NULL;
+  if (s == NULL) {
+    return prev_err;
+  }
+  raw = (void *)s;
+  return cfc_pref_free_acc_destroy(
+      alloc, &raw,
+      cfc_pref_err_acc_destroy(cfc_secure_zero(s, strlen(s)), prev_err));
+}
+
 #ifndef CFC_NO_ROOM
 
 /**
@@ -45,19 +61,25 @@ cfc_pref_map_orm_crypto_destroy(c_orm_error_t orm_rc) {
 }
 
 /**
- * @brief Scrubs and frees a `c-orm`-allocated heap string while preserving
- * `prev_err`.
- * @param str Heap string allocated by `c_orm_oauth2_*` (non-NULL).
+ * @brief Scrubs and frees a `c-orm`-allocated heap string (`*str_ptr`), clears
+ * `*str_ptr = NULL`, and preserves `prev_err`.
+ * @param str_ptr Non-NULL address of heap string allocated by `c_orm_oauth2_*`.
  * @param prev_err Previously accumulated error.
  * @return Earliest error encountered, or `CFC_OK`.
  */
 static CFC_NO_DISCARD cfc_error_e
-cfc_pref_orm_secret_str_destroy(char *str, cfc_error_e prev_err) {
+cfc_pref_orm_secret_str_destroy(char **str_ptr, cfc_error_e prev_err) {
+  char *str;
   volatile unsigned char *vp;
   size_t i;
   size_t len;
   c_orm_error_t fr;
 
+  str = *str_ptr;
+  *str_ptr = NULL;
+  if (str == NULL) {
+    return prev_err;
+  }
   len = strlen(str);
   vp = (volatile unsigned char *)str;
   for (i = 0u; i < len; ++i) {
@@ -102,11 +124,13 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_set_secret(cfc_preferences_t *prefs,
     return cfc_pref_map_orm_crypto_destroy(orm_rc);
   }
 
-  rc = cfc_pref_orm_secret_str_destroy(
-      enc_hex,
-      cfc_pref_put_str_internal(prefs, key, CFC_PREF_VAL_SECRET, enc_hex));
+  rc = cfc_pref_put_str_internal(prefs, key, CFC_PREF_VAL_SECRET, enc_hex);
   if (rc != CFC_OK) {
-    return rc;
+    goto cleanup;
+  }
+  rc = cfc_pref_orm_secret_str_destroy(&enc_hex, CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 
   if (prefs->backend == CFC_PREFS_BACKEND_ROOM_SQLITE &&
@@ -115,12 +139,16 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_set_secret(cfc_preferences_t *prefs,
     return cfc_pref_apply_owner_only_perms(prefs->alloc, prefs->file_path);
   }
   return CFC_OK;
+
+cleanup:
+  return cfc_pref_orm_secret_str_destroy(&enc_hex, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_preferences_get_secret(
     const cfc_preferences_t *prefs, const char *key, char **out_plaintext) {
   const cfc_pref_entry_t *e;
   char *orm_plain;
+  char *dup_plain;
   c_orm_error_t orm_rc;
   cfc_error_e rc;
 
@@ -141,13 +169,27 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_get_secret(
   }
 
   orm_plain = NULL;
+  dup_plain = NULL;
   orm_rc = c_orm_oauth2_decrypt_token(e->str_val, &orm_plain);
   if (orm_rc != C_ORM_OK) {
     return cfc_pref_map_orm_crypto_destroy(orm_rc);
   }
 
-  return cfc_pref_orm_secret_str_destroy(
-      orm_plain, cfc_strdup(prefs->alloc, orm_plain, out_plaintext));
+  rc = cfc_strdup(prefs->alloc, orm_plain, &dup_plain);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = cfc_pref_orm_secret_str_destroy(&orm_plain, CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+
+  *out_plaintext = dup_plain;
+  return CFC_OK;
+
+cleanup:
+  rc = cfc_pref_orm_secret_str_destroy(&orm_plain, rc);
+  return cfc_pref_scrub_free_str_destroy(prefs->alloc, &dup_plain, rc);
 }
 
 #else /* CFC_NO_ROOM: self-contained RFC 8439 ChaCha20-HMAC-SHA256 fallback */
@@ -202,6 +244,42 @@ static CFC_NO_DISCARD cfc_error_e cfc_write_be32_destroy(unsigned char *p,
 }
 
 /**
+ * @brief Scrubs `len` bytes at `buf` via `cfc_secure_zero` while preserving
+ * `prev_err`.
+ * @param buf Non-NULL buffer to wipe.
+ * @param len Number of bytes to wipe.
+ * @param prev_err Previously accumulated error.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_pref_zero_buf_destroy(void *buf, size_t len, cfc_error_e prev_err) {
+  return cfc_pref_err_acc_destroy(cfc_secure_zero(buf, len), prev_err);
+}
+
+/**
+ * @brief Scrubs `len` bytes at `*ptr` (if non-NULL), frees `*ptr` via `alloc`,
+ * zeroes `*ptr = NULL`, and preserves `prev_err`.
+ * @param alloc Optional custom allocator.
+ * @param ptr Non-NULL address of heap buffer pointer.
+ * @param len Byte length to zero-scrub when `*ptr != NULL`.
+ * @param prev_err Previously accumulated error.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_pref_scrub_free_buf_destroy(const cfc_allocator_t *alloc, void **ptr,
+                                size_t len, cfc_error_e prev_err) {
+  void *raw;
+
+  raw = *ptr;
+  *ptr = NULL;
+  if (raw == NULL) {
+    return prev_err;
+  }
+  return cfc_pref_free_acc_destroy(
+      alloc, &raw, cfc_pref_zero_buf_destroy(raw, len, prev_err));
+}
+
+/**
  * @brief Encrypts or decrypts `len` bytes using RFC 8439 ChaCha20 (counter 1).
  * @param key 32-byte ChaCha20 key.
  * @param nonce 12-byte ChaCha20 nonce.
@@ -220,7 +298,12 @@ static CFC_NO_DISCARD cfc_error_e cfc_chacha20_xor_destroy(
   size_t off;
   size_t blk;
   size_t i;
+  cfc_error_e rc;
 
+  memset(st, 0, sizeof(st));
+  memset(wk, 0, sizeof(wk));
+  memset(ks, 0, sizeof(ks));
+  rc = CFC_OK;
   ctr = 1u;
   off = 0u;
   while (off < len) {
@@ -271,11 +354,8 @@ static CFC_NO_DISCARD cfc_error_e cfc_chacha20_xor_destroy(
       }
     }
     for (i = 0u; i < 16u; ++i) {
-      cfc_error_e wrc;
-      wrc = cfc_write_le32_destroy(ks + (i * 4u), wk[i] + st[i]);
-      if (wrc != CFC_OK) {
-        return wrc;
-      }
+      rc = cfc_pref_err_acc_destroy(
+          cfc_write_le32_destroy(ks + (i * 4u), wk[i] + st[i]), rc);
     }
     blk = ((len - off) > 64u) ? 64u : (len - off);
     for (i = 0u; i < blk; ++i) {
@@ -283,7 +363,9 @@ static CFC_NO_DISCARD cfc_error_e cfc_chacha20_xor_destroy(
     }
     off += blk;
   }
-  return CFC_OK;
+  rc = cfc_pref_zero_buf_destroy(ks, sizeof(ks), rc);
+  rc = cfc_pref_zero_buf_destroy(wk, sizeof(wk), rc);
+  return cfc_pref_zero_buf_destroy(st, sizeof(st), rc);
 }
 
 /**
@@ -354,7 +436,7 @@ cfc_sha256_block_destroy(uint32_t h[8], const unsigned char blk[64]) {
   h[5] += f;
   h[6] += g;
   h[7] += hh;
-  return CFC_OK;
+  return cfc_pref_zero_buf_destroy(w, sizeof(w), CFC_OK);
 }
 
 /**
@@ -430,23 +512,32 @@ cfc_hmac_sha256_destroy(const unsigned char key[32], const unsigned char *msg,
           rc);
     }
   }
-  return rc;
+  rc = cfc_pref_zero_buf_destroy(pad, sizeof(pad), rc);
+  rc = cfc_pref_zero_buf_destroy(blk, sizeof(blk), rc);
+  rc = cfc_pref_zero_buf_destroy(inner, sizeof(inner), rc);
+  return cfc_pref_zero_buf_destroy(h, sizeof(h), rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_preferences_set_encryption_key(
     cfc_preferences_t *prefs, const unsigned char *key, size_t key_len) {
+  cfc_error_e rc;
+
   if (prefs == NULL) {
     return CFC_ERR_INVAL;
   }
   if (key == NULL && key_len == 0u) {
+    rc = cfc_pref_zero_buf_destroy(g_cfc_fallback_key,
+                                   sizeof(g_cfc_fallback_key), CFC_OK);
     memset(g_cfc_fallback_key, 0x5Au, sizeof(g_cfc_fallback_key));
-    return CFC_OK;
+    return rc;
   }
   if (key == NULL || key_len != 32u) {
     return CFC_ERR_INVAL;
   }
+  rc = cfc_pref_zero_buf_destroy(g_cfc_fallback_key, sizeof(g_cfc_fallback_key),
+                                 CFC_OK);
   memcpy(g_cfc_fallback_key, key, 32u);
-  return CFC_OK;
+  return rc;
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_preferences_set_secret(cfc_preferences_t *prefs,
@@ -470,12 +561,15 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_set_secret(cfc_preferences_t *prefs,
   pt_len = strlen(plaintext);
   wire_len = 12u + pt_len + 32u;
   wire_raw = NULL;
+  hex_raw = NULL;
+  memset(nonce, 0, sizeof(nonce));
+  memset(mac_key, 0, sizeof(mac_key));
+
   rc = cfc_alloc_malloc(prefs->alloc, wire_len, &wire_raw);
   if (rc != CFC_OK) {
     return rc;
   }
   wire = (unsigned char *)wire_raw;
-  memset(nonce, 0, sizeof(nonce));
   rc = cfc_write_le32_destroy(nonce,
                               (uint32_t)(g_cfc_nonce_counter & 0xFFFFFFFFu));
   rc = cfc_pref_err_acc_destroy(
@@ -496,13 +590,11 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_set_secret(cfc_preferences_t *prefs,
   rc = cfc_pref_err_acc_destroy(
       cfc_hmac_sha256_destroy(mac_key, wire, 12u + pt_len, wire + 12u + pt_len),
       rc);
-  rc = cfc_pref_err_acc_destroy(cfc_secure_zero(mac_key, sizeof(mac_key)), rc);
+  rc = cfc_pref_zero_buf_destroy(mac_key, sizeof(mac_key), rc);
 
-  hex_raw = NULL;
-  rc = cfc_pref_err_acc_destroy(
-      cfc_alloc_malloc(prefs->alloc, (wire_len * 2u) + 1u, &hex_raw), rc);
+  rc = cfc_alloc_malloc(prefs->alloc, (wire_len * 2u) + 1u, &hex_raw);
   if (rc != CFC_OK) {
-    return cfc_pref_free_acc_destroy(prefs->alloc, &wire_raw, rc);
+    goto cleanup;
   }
   hex_str = (char *)hex_raw;
   for (i = 0u; i < wire_len; ++i) {
@@ -510,11 +602,21 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_set_secret(cfc_preferences_t *prefs,
     hex_str[(i * 2u) + 1u] = hex_tbl[wire[i] & 0x0Fu];
   }
   hex_str[wire_len * 2u] = '\0';
-  rc = cfc_pref_free_acc_destroy(prefs->alloc, &wire_raw, CFC_OK);
-  rc = cfc_pref_err_acc_destroy(
-      cfc_pref_put_str_internal(prefs, key, CFC_PREF_VAL_SECRET, hex_str), rc);
-  rc = cfc_pref_err_acc_destroy(cfc_secure_zero(hex_str, wire_len * 2u), rc);
-  return cfc_pref_free_acc_destroy(prefs->alloc, &hex_raw, rc);
+  rc = cfc_pref_scrub_free_buf_destroy(prefs->alloc, &wire_raw, wire_len, rc);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = cfc_pref_put_str_internal(prefs, key, CFC_PREF_VAL_SECRET, hex_str);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+
+cleanup:
+  rc = cfc_pref_zero_buf_destroy(mac_key, sizeof(mac_key), rc);
+  rc = cfc_pref_zero_buf_destroy(nonce, sizeof(nonce), rc);
+  rc = cfc_pref_scrub_free_buf_destroy(prefs->alloc, &hex_raw, wire_len * 2u,
+                                       rc);
+  return cfc_pref_scrub_free_buf_destroy(prefs->alloc, &wire_raw, wire_len, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_preferences_get_secret(
@@ -553,7 +655,13 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_get_secret(
     return CFC_ERR_CRYPTO;
   }
   blen = hlen / 2u;
+  pt_len = blen - 44u;
   bin_raw = NULL;
+  pt_raw = NULL;
+  pt = NULL;
+  memset(mac_key, 0, sizeof(mac_key));
+  memset(tag, 0, sizeof(tag));
+
   rc = cfc_alloc_malloc(prefs->alloc, blen, &bin_raw);
   if (rc != CFC_OK) {
     return rc;
@@ -571,31 +679,28 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_get_secret(
       } else if (ch >= 'A' && ch <= 'F') {
         nib[k] = (unsigned char)((ch - 'A') + 10);
       } else {
-        return cfc_pref_free_acc_destroy(prefs->alloc, &bin_raw,
-                                         CFC_ERR_CRYPTO);
+        rc = CFC_ERR_CRYPTO;
+        goto cleanup;
       }
     }
     bin[i] = (unsigned char)((nib[0] << 4) | nib[1]);
   }
-  pt_len = blen - 44u;
   rc = cfc_hmac_sha256_destroy(g_cfc_fallback_key, (const unsigned char *)"mac",
                                3u, mac_key);
   rc = cfc_pref_err_acc_destroy(
       cfc_hmac_sha256_destroy(mac_key, bin, 12u + pt_len, tag), rc);
-  rc = cfc_pref_err_acc_destroy(cfc_secure_zero(mac_key, sizeof(mac_key)), rc);
+  rc = cfc_pref_zero_buf_destroy(mac_key, sizeof(mac_key), rc);
   diff = 0u;
   for (i = 0u; i < 32u; ++i) {
     diff |= (unsigned char)(bin[12u + pt_len + i] ^ tag[i]);
   }
   if (diff != 0u) {
-    return cfc_pref_free_acc_destroy(
-        prefs->alloc, &bin_raw, cfc_pref_err_acc_destroy(CFC_ERR_CRYPTO, rc));
+    rc = cfc_pref_err_acc_destroy(CFC_ERR_CRYPTO, rc);
+    goto cleanup;
   }
-  pt_raw = NULL;
-  rc = cfc_pref_err_acc_destroy(
-      cfc_alloc_malloc(prefs->alloc, pt_len + 1u, &pt_raw), rc);
+  rc = cfc_alloc_malloc(prefs->alloc, pt_len + 1u, &pt_raw);
   if (rc != CFC_OK) {
-    return cfc_pref_free_acc_destroy(prefs->alloc, &bin_raw, rc);
+    goto cleanup;
   }
   pt = (char *)pt_raw;
   if (pt_len > 0u) {
@@ -605,8 +710,18 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_get_secret(
         rc);
   }
   pt[pt_len] = '\0';
+  rc = cfc_pref_scrub_free_buf_destroy(prefs->alloc, &bin_raw, blen, rc);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
   *out_plaintext = pt;
-  return cfc_pref_free_acc_destroy(prefs->alloc, &bin_raw, rc);
+  pt_raw = NULL;
+
+cleanup:
+  rc = cfc_pref_zero_buf_destroy(mac_key, sizeof(mac_key), rc);
+  rc = cfc_pref_zero_buf_destroy(tag, sizeof(tag), rc);
+  rc = cfc_pref_scrub_free_buf_destroy(prefs->alloc, &pt_raw, pt_len, rc);
+  return cfc_pref_scrub_free_buf_destroy(prefs->alloc, &bin_raw, blen, rc);
 }
 
 #endif /* !CFC_NO_ROOM */

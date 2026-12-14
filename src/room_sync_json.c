@@ -100,17 +100,54 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_codec_str_destroy(
 }
 
 /**
+ * @brief Releases reflected heap fields on `obj` using `ti` while preserving
+ * `prev_err`.
+ * @param obj Non-NULL mutable struct buffer.
+ * @param ti Non-NULL reflection type descriptor.
+ * @param prev_err Previously accumulated error code.
+ * @return `prev_err` unchanged.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_room_reflect_cleanup_destroy(
+    void *obj, const struct cdd_type_info *ti, cfc_error_e prev_err) {
+  return (cfc_error_e)((int)prev_err +
+                       ((int)cdd_reflect_struct_cleanup(obj, ti) * 0));
+}
+
+/**
+ * @brief Serializes a `cdd-c` `JSON_Value` tree into `*out_str`.
+ * @param val Non-NULL `JSON_Value` root.
+ * @param out_str Non-NULL output receiving serialized heap string.
+ * @return `CFC_OK` on success, or mapped `cfc_error_e`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_room_json_serialize_val(const JSON_Value *val, char **out_str) {
+  return cfc_room_cdd_err_map(cdd_json_serialize_to_string(val, out_str));
+}
+
+/**
  * @brief Frees a partially hydrated `cfc_room_array_t` while preserving
  * `prev_err`.
  * @param meta Non-NULL entity table metadata.
+ * @param codec Optional JSON codec descriptor.
  * @param arr Non-NULL array pointer to release.
  * @param prev_err Previously accumulated error code.
  * @return Earliest error encountered, or `CFC_OK`.
  */
-static CFC_NO_DISCARD cfc_error_e
-cfc_room_array_cleanup_destroy(const c_orm_table_meta_t *meta,
-                               cfc_room_array_t *arr, cfc_error_e prev_err) {
-  return cfc_room_err_acc_destroy(cfc_room_array_free(meta, arr), prev_err);
+static CFC_NO_DISCARD cfc_error_e cfc_room_array_cleanup_destroy(
+    const c_orm_table_meta_t *meta, const cfc_room_json_codec_t *codec,
+    cfc_room_array_t *arr, cfc_error_e prev_err) {
+  size_t i;
+  void *elem;
+  cfc_error_e err;
+
+  err = prev_err;
+  if (codec != NULL && codec->reflect_type != NULL) {
+    for (i = 0u; i < arr->length; ++i) {
+      elem = (void *)((char *)arr->data + (i * meta->struct_size));
+      err = cfc_room_reflect_cleanup_destroy(elem, codec->reflect_type, err);
+    }
+  }
+  return cfc_room_err_acc_destroy(cfc_room_array_free(meta, arr), err);
 }
 
 /**
@@ -239,6 +276,7 @@ CFC_NO_DISCARD cfc_error_e cfc_room_json_entity_to_string(
   }
 
   root = NULL;
+  raw_json = NULL;
   cdd_rc = cdd_json_value_init_object(&root);
   if (cdd_rc != CDD_C_SUCCESS) {
     return cfc_room_cdd_err_map(cdd_rc);
@@ -248,19 +286,23 @@ CFC_NO_DISCARD cfc_error_e cfc_room_json_entity_to_string(
     rc = cfc_room_json_put_meta_column(meta, entity, &meta->columns[i],
                                        root->object_val);
     if (rc != CFC_OK) {
-      return cfc_room_json_val_destroy(root, rc);
+      goto cleanup;
     }
   }
 
-  raw_json = NULL;
-  cdd_rc = cdd_json_serialize_to_string(root, &raw_json);
-  if (cdd_rc != CDD_C_SUCCESS) {
-    return cfc_room_json_val_destroy(root, cfc_room_cdd_err_map(cdd_rc));
+  rc = cfc_room_json_serialize_val(root, &raw_json);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 
-  return cfc_room_json_val_destroy(
-      root, cfc_room_json_raw_str_destroy(
-                raw_json, cfc_strdup(alloc, raw_json, out_json)));
+  rc = cfc_strdup(alloc, raw_json, out_json);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+
+cleanup:
+  rc = cfc_room_json_raw_str_destroy(raw_json, rc);
+  return cfc_room_json_val_destroy(root, rc);
 }
 
 /**
@@ -338,18 +380,61 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_json_apply_meta_column(
 }
 
 /**
+ * @brief Rolls back heap-allocated columns `0 .. fail_idx - 1` that were
+ * populated from `jobj` during a failed `cfc_room_json_entity_from_string`
+ * hydration, leaving untouched columns intact.
+ * @param meta Non-NULL table metadata descriptor.
+ * @param jobj Non-NULL parsed `JSON_Object` node.
+ * @param fail_idx Column index at which hydration failed.
+ * @param out_entity Non-NULL mutable entity struct.
+ * @param prev_err Primary hydration failure code.
+ * @return Earliest error encountered (`prev_err`).
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_room_json_rollback_applied_cols_destroy(
+    const c_orm_table_meta_t *meta, const JSON_Object *jobj, size_t fail_idx,
+    void *out_entity, cfc_error_e prev_err) {
+  size_t k;
+  const c_orm_column_meta_t *col;
+  JSON_Value *val;
+  char *field_bytes;
+  void *heap_ptr;
+  cfc_error_e rc;
+
+  rc = prev_err;
+  for (k = 0u; k < fail_idx; ++k) {
+    col = &meta->columns[k];
+    if (col->type == C_ORM_TYPE_STRING ||
+        (col->is_nullable && col->type != C_ORM_TYPE_CHAR_FIXED)) {
+      rc = cfc_room_err_acc_destroy(
+          cfc_room_json_peek_destroy(jobj, col->name, &val), rc);
+      if (val != NULL) {
+        field_bytes = (char *)out_entity + col->offset;
+        memcpy(&heap_ptr, field_bytes, sizeof(void *));
+        memset(field_bytes, 0, sizeof(void *));
+        if (heap_ptr != NULL) {
+          rc = cfc_room_orm_acc_destroy(c_orm_system_free(heap_ptr), rc);
+        }
+      }
+    }
+  }
+  return rc;
+}
+
+/**
  * @brief Hydrates or delta-patches `out_entity` in-place from an already-parsed
  * `JSON_Object` node.
  * @param meta Table metadata describing `out_entity` (may be NULL when `codec`
  * supplies `from_json_fn` or `reflect_type`).
  * @param codec Optional JSON codec descriptor.
  * @param jobj Non-NULL parsed `JSON_Object` node.
+ * @param rollback_on_err When `CFC_TRUE`, frees heap columns applied in this
+ * call prior to a mid-object column error.
  * @param out_entity Non-NULL mutable entity struct.
  * @return CFC_OK on success, or percolated parse/OOM error.
  */
 static CFC_NO_DISCARD cfc_error_e cfc_room_json_hydrate_from_object(
     const c_orm_table_meta_t *meta, const cfc_room_json_codec_t *codec,
-    const JSON_Object *jobj, void *out_entity) {
+    const JSON_Object *jobj, cfc_bool_e rollback_on_err, void *out_entity) {
   char *sub_json;
   size_t i;
   JSON_Value *val;
@@ -370,7 +455,8 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_json_hydrate_from_object(
     cdd_rc = cdd_reflect_from_json_object((const void *)jobj,
                                           codec->reflect_type, out_entity);
     if (cdd_rc != CDD_C_SUCCESS) {
-      return cfc_room_cdd_err_map(cdd_rc);
+      return cfc_room_reflect_cleanup_destroy(out_entity, codec->reflect_type,
+                                              cfc_room_cdd_err_map(cdd_rc));
     }
     return CFC_OK;
   }
@@ -387,6 +473,10 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_json_hydrate_from_object(
     rc = cfc_room_json_apply_meta_column(meta, &meta->columns[i], val,
                                          out_entity);
     if (rc != CFC_OK) {
+      if (rollback_on_err == CFC_TRUE) {
+        return cfc_room_json_rollback_applied_cols_destroy(meta, jobj, i,
+                                                           out_entity, rc);
+      }
       return rc;
     }
   }
@@ -415,15 +505,15 @@ CFC_NO_DISCARD cfc_error_e cfc_room_json_entity_from_string(
   if (root->type != JSONObject) {
     return cfc_room_json_val_destroy(root, CFC_ERR_PARSE);
   }
-
   return cfc_room_json_val_destroy(
       root, cfc_room_json_hydrate_from_object(meta, codec, root->object_val,
-                                              out_entity));
+                                              CFC_TRUE, out_entity));
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_json_entity_merge_patch(
     const c_orm_table_meta_t *meta, const cfc_room_json_codec_t *codec,
     void *target_entity, const char *patch_json) {
+  JSON_Value *root;
   cdd_c_error_t cdd_rc;
 
   if (target_entity == NULL || patch_json == NULL) {
@@ -437,8 +527,18 @@ CFC_NO_DISCARD cfc_error_e cfc_room_json_entity_merge_patch(
     }
     return CFC_OK;
   }
-  return cfc_room_json_entity_from_string(meta, NULL, patch_json,
-                                          target_entity);
+
+  root = NULL;
+  cdd_rc = cdd_json_parse_string(patch_json, &root);
+  if (cdd_rc != CDD_C_SUCCESS) {
+    return cfc_room_cdd_err_map(cdd_rc);
+  }
+  if (root->type != JSONObject) {
+    return cfc_room_json_val_destroy(root, CFC_ERR_PARSE);
+  }
+  return cfc_room_json_val_destroy(
+      root, cfc_room_json_hydrate_from_object(meta, NULL, root->object_val,
+                                              CFC_FALSE, target_entity));
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_json_parse_collection(
@@ -453,8 +553,6 @@ CFC_NO_DISCARD cfc_error_e cfc_room_json_parse_collection(
   size_t i;
   void *elem_dst;
   cdd_c_error_t cdd_rc;
-  c_orm_error_t orm_rc;
-  cfc_error_e tmp;
   cfc_error_e rc;
 
   if (out_next_cursor != NULL) {
@@ -482,7 +580,8 @@ CFC_NO_DISCARD cfc_error_e cfc_room_json_parse_collection(
   } else if (root->type == JSONObject) {
     rc = cfc_room_json_peek_destroy(root->object_val, "items", &items_val);
     if (items_val == NULL || items_val->type != JSONArray) {
-      return cfc_room_json_val_destroy(root, CFC_ERR_PARSE);
+      rc = CFC_ERR_PARSE;
+      goto cleanup;
     }
     jarr = items_val->array_val;
 
@@ -491,53 +590,53 @@ CFC_NO_DISCARD cfc_error_e cfc_room_json_parse_collection(
                                       &cursor_val);
       if (cursor_val != NULL && cursor_val->type != JSONNull) {
         if (cursor_val->type != JSONString) {
-          return cfc_room_json_val_destroy(root, CFC_ERR_PARSE);
+          rc = CFC_ERR_PARSE;
+          goto cleanup;
         }
         if (cursor_val->string_val[0] != '\0') {
           rc = cfc_strdup(alloc, cursor_val->string_val, out_next_cursor);
           if (rc != CFC_OK) {
-            return cfc_room_json_val_destroy(root, rc);
+            goto cleanup;
           }
         }
       }
     }
   } else {
-    return cfc_room_json_val_destroy(root, CFC_ERR_PARSE);
+    rc = CFC_ERR_PARSE;
+    goto cleanup;
   }
 
   if (jarr->count == 0u) {
     return cfc_room_json_val_destroy(root, CFC_OK);
   }
 
-  orm_rc =
-      c_orm_system_calloc(jarr->count, meta->struct_size, &out_items->data);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_room_json_val_destroy(
-        root, cfc_room_opt_cursor_destroy(alloc, out_next_cursor,
-                                          cfc_room_orm_err_ex(orm_rc, &tmp)));
+  rc = cfc_room_orm_acc_destroy(
+      c_orm_system_calloc(jarr->count, meta->struct_size, &out_items->data),
+      CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
   out_items->capacity = jarr->count;
 
   for (i = 0u; i < jarr->count; ++i) {
     elem_val = jarr->items[i];
     if (elem_val->type != JSONObject) {
-      return cfc_room_json_val_destroy(
-          root,
-          cfc_room_opt_cursor_destroy(
-              alloc, out_next_cursor,
-              cfc_room_array_cleanup_destroy(meta, out_items, CFC_ERR_PARSE)));
+      rc = CFC_ERR_PARSE;
+      goto cleanup;
     }
     elem_dst = (void *)((char *)out_items->data + (i * meta->struct_size));
-    out_items->length = i + 1u;
     rc = cfc_room_json_hydrate_from_object(meta, codec, elem_val->object_val,
-                                           elem_dst);
+                                           CFC_TRUE, elem_dst);
     if (rc != CFC_OK) {
-      return cfc_room_json_val_destroy(
-          root, cfc_room_opt_cursor_destroy(
-                    alloc, out_next_cursor,
-                    cfc_room_array_cleanup_destroy(meta, out_items, rc)));
+      goto cleanup;
     }
+    out_items->length = i + 1u;
   }
 
   return cfc_room_json_val_destroy(root, CFC_OK);
+
+cleanup:
+  rc = cfc_room_array_cleanup_destroy(meta, codec, out_items, rc);
+  rc = cfc_room_opt_cursor_destroy(alloc, out_next_cursor, rc);
+  return cfc_room_json_val_destroy(root, rc);
 }

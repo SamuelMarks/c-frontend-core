@@ -30,13 +30,14 @@ CFC_NO_DISCARD cfc_error_e cfc_pref_err_acc_destroy(cfc_error_e next_err,
 
 CFC_NO_DISCARD cfc_error_e cfc_pref_free_acc_destroy(
     const cfc_allocator_t *alloc, void **ptr, cfc_error_e prev_err) {
-  cfc_error_e rc;
+  void *raw;
 
   if (*ptr == NULL) {
     return prev_err;
   }
-  rc = cfc_alloc_free(alloc, ptr);
-  return cfc_pref_err_acc_destroy(rc, prev_err);
+  raw = *ptr;
+  *ptr = NULL;
+  return cfc_pref_err_acc_destroy(cfc_alloc_free_ptr(alloc, raw), prev_err);
 }
 
 /**
@@ -310,32 +311,33 @@ static CFC_NO_DISCARD cfc_error_e cfc_pref_cfs_init_utf8(
   cfc_error_e rc;
 
   cfs_path_init(out_path);
+  raw_w = NULL;
   req = 0u;
   cfs_rc = cfs_utf8_to_utf16(utf8_path, NULL, 0u, &req);
   if (cfs_rc != cfs_errc_success) {
-    cfs_path_destroy(out_path);
-    return cfc_pref_map_cfs_io_destroy(cfs_rc);
+    rc = cfc_pref_map_cfs_io_destroy(cfs_rc);
+    goto cleanup;
   }
-  raw_w = NULL;
   rc = cfc_alloc_malloc(alloc, req * sizeof(wchar_t), &raw_w);
   if (rc != CFC_OK) {
-    cfs_path_destroy(out_path);
-    return rc;
+    goto cleanup;
   }
   wbuf = (wchar_t *)raw_w;
   cfs_rc = cfs_utf8_to_utf16(utf8_path, wbuf, req, NULL);
   if (cfs_rc != cfs_errc_success) {
-    cfs_path_destroy(out_path);
-    return cfc_pref_free_acc_destroy(alloc, &raw_w,
-                                     cfc_pref_map_cfs_io_destroy(cfs_rc));
+    rc = cfc_pref_map_cfs_io_destroy(cfs_rc);
+    goto cleanup;
   }
   cfs_rc = cfs_path_init_str(out_path, wbuf);
   if (cfs_rc != cfs_errc_success) {
-    cfs_path_destroy(out_path);
-    return cfc_pref_free_acc_destroy(alloc, &raw_w,
-                                     cfc_pref_map_cfs_io_destroy(cfs_rc));
+    rc = cfc_pref_map_cfs_io_destroy(cfs_rc);
+    goto cleanup;
   }
   return cfc_pref_free_acc_destroy(alloc, &raw_w, CFC_OK);
+
+cleanup:
+  cfs_path_destroy(out_path);
+  return cfc_pref_free_acc_destroy(alloc, &raw_w, rc);
 #else
   char *dup_path;
   cfc_error_e rc;
@@ -586,6 +588,18 @@ static CFC_NO_DISCARD cfc_error_e cfc_pref_notify_key_observers(
 }
 
 /**
+ * @brief Sets an observer `cfc_signal_t *` while preserving `prev_err`.
+ * @param sig Non-NULL observer signal handle.
+ * @param val Payload to publish.
+ * @param prev_err Previously accumulated error.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_pref_sig_set_acc_destroy(
+    cfc_signal_t *sig, cfc_signal_payload_u val, cfc_error_e prev_err) {
+  return cfc_pref_err_acc_destroy(cfc_signal_set(sig, val), prev_err);
+}
+
+/**
  * @brief Destroys `*sig_ptr` while preserving `prev_err`.
  * @param sig_ptr Non-NULL address of `cfc_signal_t *`.
  * @param prev_err Previously accumulated error.
@@ -705,63 +719,67 @@ cfc_pref_serialize_json(const cfc_preferences_t *prefs, char **out_json) {
 
   *out_json = NULL;
   root_val = NULL;
+  entries_val = NULL;
+  item_val = NULL;
+
   cdd_rc = cdd_json_value_init_object(&root_val);
   if (cdd_rc != CDD_C_SUCCESS) {
     return cfc_pref_map_cdd_err_destroy(cdd_rc);
   }
   root_obj = root_val->object_val;
 
-  entries_val = NULL;
   cdd_rc = cdd_json_value_init_object(&entries_val);
   if (cdd_rc != CDD_C_SUCCESS) {
-    return cfc_pref_json_val_destroy(root_val,
-                                     cfc_pref_map_cdd_err_destroy(cdd_rc));
+    rc = cfc_pref_map_cdd_err_destroy(cdd_rc);
+    goto cleanup;
   }
   entries_obj = entries_val->object_val;
   cdd_rc = cdd_json_object_set_value(root_obj, "entries", entries_val);
   if (cdd_rc != CDD_C_SUCCESS) {
-    return cfc_pref_json_val_destroy(
-        root_val, cfc_pref_json_val_destroy(
-                      entries_val, cfc_pref_map_cdd_err_destroy(cdd_rc)));
+    rc = cfc_pref_map_cdd_err_destroy(cdd_rc);
+    goto cleanup;
   }
+  entries_val = NULL;
 
   for (i = 0u; i < prefs->count; ++i) {
     e = &prefs->entries[i];
-    item_val = NULL;
     cdd_rc = cdd_json_value_init_object(&item_val);
     if (cdd_rc != CDD_C_SUCCESS) {
-      return cfc_pref_json_val_destroy(root_val,
-                                       cfc_pref_map_cdd_err_destroy(cdd_rc));
+      rc = cfc_pref_map_cdd_err_destroy(cdd_rc);
+      goto cleanup;
     }
     item_obj = item_val->object_val;
 
     cdd_rc = cdd_json_object_set_int64(item_obj, "t", (int64_t)e->type);
     if (cdd_rc != CDD_C_SUCCESS) {
-      return cfc_pref_json_val_destroy(
-          root_val, cfc_pref_json_val_destroy(
-                        item_val, cfc_pref_map_cdd_err_destroy(cdd_rc)));
+      rc = cfc_pref_map_cdd_err_destroy(cdd_rc);
+      goto cleanup;
     }
 
     rc = cfc_pref_set_json_item_val(prefs->alloc, item_obj, e);
     if (rc != CFC_OK) {
-      return cfc_pref_json_val_destroy(root_val,
-                                       cfc_pref_json_val_destroy(item_val, rc));
+      goto cleanup;
     }
 
     cdd_rc = cdd_json_object_set_value(entries_obj, e->key, item_val);
     if (cdd_rc != CDD_C_SUCCESS) {
-      return cfc_pref_json_val_destroy(
-          root_val, cfc_pref_json_val_destroy(
-                        item_val, cfc_pref_map_cdd_err_destroy(cdd_rc)));
+      rc = cfc_pref_map_cdd_err_destroy(cdd_rc);
+      goto cleanup;
     }
+    item_val = NULL;
   }
 
   cdd_rc = cdd_json_serialize_to_string(root_val, out_json);
   if (cdd_rc != CDD_C_SUCCESS) {
-    return cfc_pref_json_val_destroy(root_val,
-                                     cfc_pref_map_cdd_err_destroy(cdd_rc));
+    rc = cfc_pref_map_cdd_err_destroy(cdd_rc);
+    goto cleanup;
   }
-  return cfc_pref_json_val_destroy(root_val, CFC_OK);
+  rc = CFC_OK;
+
+cleanup:
+  rc = cfc_pref_json_val_destroy(item_val, rc);
+  rc = cfc_pref_json_val_destroy(entries_val, rc);
+  return cfc_pref_json_val_destroy(root_val, rc);
 }
 
 /**
@@ -799,129 +817,140 @@ cfc_pref_deserialize_json(cfc_preferences_t *prefs, const char *json_text) {
   cfc_pref_entry_t *slot;
   char *dup_s;
   unsigned char *blob_buf;
+  void *braw;
   size_t blob_len;
   cdd_c_error_t cdd_rc;
   cfc_error_e rc;
 
   root_val = NULL;
+  dup_s = NULL;
+  blob_buf = NULL;
+  rc = CFC_OK;
+
   cdd_rc = cdd_json_parse_string(json_text, &root_val);
   if (cdd_rc != CDD_C_SUCCESS) {
     return cfc_pref_map_cdd_err_destroy(cdd_rc);
   }
   if (root_val->type != JSONObject) {
-    return cfc_pref_json_val_destroy(root_val, CFC_ERR_PARSE);
+    rc = CFC_ERR_PARSE;
+    goto cleanup;
   }
 
   entries_obj = NULL;
   cdd_rc =
       cdd_json_object_get_object(root_val->object_val, "entries", &entries_obj);
   if (cdd_rc != CDD_C_SUCCESS) {
-    return cfc_pref_json_val_destroy(root_val,
-                                     cfc_pref_map_cdd_parse_destroy(cdd_rc));
+    rc = cfc_pref_map_cdd_parse_destroy(cdd_rc);
+    goto cleanup;
   }
 
   for (i = 0u; i < entries_obj->count; ++i) {
     key = entries_obj->names[i];
     item_val = entries_obj->values[i];
     if (key[0] == '\0' || item_val->type != JSONObject) {
-      return cfc_pref_json_val_destroy(root_val, CFC_ERR_PARSE);
+      rc = CFC_ERR_PARSE;
+      goto cleanup;
     }
     item_obj = item_val->object_val;
     t_val = NULL;
     v_val = NULL;
     cdd_rc = cdd_json_object_get_value(item_obj, "t", &t_val);
     if (cdd_rc != CDD_C_SUCCESS) {
-      return cfc_pref_json_val_destroy(root_val,
-                                       cfc_pref_map_cdd_parse_destroy(cdd_rc));
+      rc = cfc_pref_map_cdd_parse_destroy(cdd_rc);
+      goto cleanup;
     }
     if (t_val->type != JSONNumber) {
-      return cfc_pref_json_val_destroy(root_val, CFC_ERR_PARSE);
+      rc = CFC_ERR_PARSE;
+      goto cleanup;
     }
     cdd_rc = cdd_json_object_get_value(item_obj, "v", &v_val);
     if (cdd_rc != CDD_C_SUCCESS) {
-      return cfc_pref_json_val_destroy(root_val,
-                                       cfc_pref_map_cdd_parse_destroy(cdd_rc));
+      rc = cfc_pref_map_cdd_parse_destroy(cdd_rc);
+      goto cleanup;
     }
     t_num = (int64_t)0;
     rc = cfc_pref_json_num_to_i64_destroy(t_val, &t_num);
     if (t_num < (int64_t)CFC_PREF_VAL_STRING ||
         t_num > (int64_t)CFC_PREF_VAL_SECRET) {
-      return cfc_pref_json_val_destroy(
-          root_val, cfc_pref_err_acc_destroy(CFC_ERR_PARSE, rc));
+      rc = cfc_pref_err_acc_destroy(CFC_ERR_PARSE, rc);
+      goto cleanup;
     }
 
     if ((t_num == (int64_t)CFC_PREF_VAL_STRING ||
          t_num == (int64_t)CFC_PREF_VAL_SECRET ||
          t_num == (int64_t)CFC_PREF_VAL_BINARY) &&
         v_val->type != JSONString) {
-      return cfc_pref_json_val_destroy(root_val, CFC_ERR_PARSE);
+      rc = CFC_ERR_PARSE;
+      goto cleanup;
     }
     if ((t_num == (int64_t)CFC_PREF_VAL_INT32 ||
          t_num == (int64_t)CFC_PREF_VAL_INT64 ||
          t_num == (int64_t)CFC_PREF_VAL_FLOAT64) &&
         v_val->type != JSONNumber) {
-      return cfc_pref_json_val_destroy(root_val, CFC_ERR_PARSE);
+      rc = CFC_ERR_PARSE;
+      goto cleanup;
     }
     if (t_num == (int64_t)CFC_PREF_VAL_BOOL && v_val->type != JSONBoolean) {
-      return cfc_pref_json_val_destroy(root_val, CFC_ERR_PARSE);
+      rc = CFC_ERR_PARSE;
+      goto cleanup;
     }
 
-    dup_s = NULL;
-    blob_buf = NULL;
     blob_len = 0u;
     if (t_num == (int64_t)CFC_PREF_VAL_STRING ||
         t_num == (int64_t)CFC_PREF_VAL_SECRET) {
       rc = cfc_strdup(prefs->alloc, v_val->string_val, &dup_s);
       if (rc != CFC_OK) {
-        return cfc_pref_json_val_destroy(root_val, rc);
+        goto cleanup;
       }
     } else if (t_num == (int64_t)CFC_PREF_VAL_BINARY) {
       rc = cfc_pref_hex_decode(prefs->alloc, v_val->string_val, &blob_buf,
                                &blob_len);
       if (rc != CFC_OK) {
-        return cfc_pref_json_val_destroy(root_val, rc);
+        goto cleanup;
       }
     }
 
     slot = NULL;
     rc = cfc_pref_ensure_slot(prefs, key, &slot);
     if (rc != CFC_OK) {
-      void *sraw;
-      void *braw;
-      sraw = (void *)dup_s;
-      braw = (void *)blob_buf;
-      return cfc_pref_json_val_destroy(
-          root_val, cfc_pref_free_acc_destroy(
-                        prefs->alloc, &sraw,
-                        cfc_pref_free_acc_destroy(prefs->alloc, &braw, rc)));
+      goto cleanup;
     }
+    rc = cfc_pref_clear_entry_val_destroy(prefs->alloc, slot, rc);
 
     slot->type = (cfc_pref_val_type_e)t_num;
     if (slot->type == CFC_PREF_VAL_STRING ||
         slot->type == CFC_PREF_VAL_SECRET) {
       slot->str_val = dup_s;
+      dup_s = NULL;
       if (slot->type == CFC_PREF_VAL_SECRET) {
         prefs->has_secrets = CFC_TRUE;
       }
     } else if (slot->type == CFC_PREF_VAL_INT32) {
       iv = (int64_t)0;
-      rc = cfc_pref_json_num_to_i64_destroy(v_val, &iv);
-      slot->i32_val = (int32_t)((int64_t)iv + ((int)rc * 0));
+      rc = cfc_pref_err_acc_destroy(
+          cfc_pref_json_num_to_i64_destroy(v_val, &iv), rc);
+      slot->i32_val = (int32_t)iv;
     } else if (slot->type == CFC_PREF_VAL_INT64) {
       iv = (int64_t)0;
-      rc = cfc_pref_json_num_to_i64_destroy(v_val, &iv);
-      slot->i64_val = iv + (int64_t)((int)rc * 0);
+      rc = cfc_pref_err_acc_destroy(
+          cfc_pref_json_num_to_i64_destroy(v_val, &iv), rc);
+      slot->i64_val = iv;
     } else if (slot->type == CFC_PREF_VAL_FLOAT64) {
       slot->f64_val = v_val->number_val;
     } else if (slot->type == CFC_PREF_VAL_BOOL) {
       slot->bool_val = (v_val->boolean_val != 0) ? CFC_TRUE : CFC_FALSE;
     } else {
       slot->blob_data = blob_buf;
+      blob_buf = NULL;
       slot->blob_len = blob_len;
     }
   }
 
-  return cfc_pref_json_val_destroy(root_val, CFC_OK);
+cleanup:
+  braw = (void *)blob_buf;
+  rc = cfc_pref_scrub_free_str_destroy(prefs->alloc, &dup_s, rc);
+  rc = cfc_pref_free_acc_destroy(prefs->alloc, &braw, rc);
+  return cfc_pref_json_val_destroy(root_val, rc);
 }
 
 /* ========================================================================== */
@@ -972,6 +1001,45 @@ cfc_pref_fclose_destroy(FILE *fp, cfc_error_e prev_err) {
 }
 
 /**
+ * @brief Closes `*fp_ptr` when non-NULL, zeroes `*fp_ptr`, and preserves
+ * `prev_err`.
+ * @param fp_ptr Non-NULL address of `FILE *` handle.
+ * @param prev_err Previously accumulated error.
+ * @return `prev_err` unchanged.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_pref_fclose_opt_destroy(FILE **fp_ptr, cfc_error_e prev_err) {
+  FILE *fp;
+
+  fp = *fp_ptr;
+  *fp_ptr = NULL;
+  if (fp == NULL) {
+    return prev_err;
+  }
+  return cfc_pref_fclose_destroy(fp, prev_err);
+}
+
+/**
+ * @brief Queries `cfs_file_size` on `cpath` and maps failures to `CFC_ERR_IO`.
+ * @param cpath Non-NULL initialized `cfs_path`.
+ * @param out_fsz Non-NULL output receiving byte length.
+ * @return `CFC_OK` or `CFC_ERR_IO`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_pref_cfs_file_size_destroy(const cfs_path *cpath, cfs_uintmax_t *out_fsz) {
+  cfs_error_code ec;
+  cfs_errc cfs_rc;
+
+  *out_fsz = (cfs_uintmax_t)0u;
+  memset(&ec, 0, sizeof(ec));
+  cfs_rc = cfs_file_size(cpath, out_fsz, &ec);
+  if (cfs_rc != cfs_errc_success) {
+    return cfc_pref_map_cfs_io_destroy(cfs_rc);
+  }
+  return CFC_OK;
+}
+
+/**
  * @brief Hydrates `prefs` from `prefs->file_path` if the JSON file already
  * exists on disk.
  * @param prefs Non-NULL preferences handle.
@@ -980,10 +1048,8 @@ cfc_pref_fclose_destroy(FILE *fp, cfc_error_e prev_err) {
 static CFC_NO_DISCARD cfc_error_e
 cfc_pref_load_cfs_json(cfc_preferences_t *prefs) {
   cfs_path cpath;
-  cfs_error_code ec;
   cfs_bool exists;
   cfs_uintmax_t fsz;
-  cfs_errc cfs_rc;
   FILE *fp;
   void *raw;
   char *buf;
@@ -994,35 +1060,27 @@ cfc_pref_load_cfs_json(cfc_preferences_t *prefs) {
   if (rc != CFC_OK) {
     return rc;
   }
+  fp = NULL;
+  raw = NULL;
   exists = cfs_false;
   rc = cfc_pref_cfs_exists_destroy(&cpath, &exists);
   if (exists == cfs_false) {
-    return cfc_pref_cfs_path_destroy(prefs->alloc, &cpath, rc);
+    goto cleanup;
   }
-  memset(&ec, 0, sizeof(ec));
   fsz = (cfs_uintmax_t)0u;
-  cfs_rc = cfs_file_size(&cpath, &fsz, &ec);
-  if (cfs_rc != cfs_errc_success) {
-    return cfc_pref_cfs_path_destroy(prefs->alloc, &cpath,
-                                     cfc_pref_map_cfs_io_destroy(cfs_rc));
-  }
-  rc = cfc_pref_cfs_path_destroy(prefs->alloc, &cpath, CFC_OK);
+  rc = cfc_pref_cfs_file_size_destroy(&cpath, &fsz);
   if (rc != CFC_OK) {
-    return rc;
+    goto cleanup;
   }
 
-  fp = NULL;
   rc = cfc_pref_fopen(prefs->file_path, "rb", &fp);
   if (rc != CFC_OK) {
-    return rc;
+    goto cleanup;
   }
 
-  raw = NULL;
   rc = cfc_alloc_malloc(prefs->alloc, (size_t)fsz + 1u, &raw);
   if (rc != CFC_OK) {
-    cfc_error_e clean_rc;
-    clean_rc = cfc_pref_fclose_destroy(fp, rc);
-    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+    goto cleanup;
   }
   buf = (char *)raw;
   nread = 0u;
@@ -1030,11 +1088,72 @@ cfc_pref_load_cfs_json(cfc_preferences_t *prefs) {
     nread = fread(buf, 1u, (size_t)fsz, fp);
   }
   buf[nread] = '\0';
-  rc = cfc_pref_fclose_destroy(fp, CFC_OK);
+  rc = cfc_pref_fclose_opt_destroy(&fp, CFC_OK);
+  rc = cfc_pref_deserialize_json(prefs, buf);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
 
-  return cfc_pref_free_acc_destroy(
-      prefs->alloc, &raw,
-      cfc_pref_err_acc_destroy(cfc_pref_deserialize_json(prefs, buf), rc));
+cleanup:
+  rc = cfc_pref_fclose_opt_destroy(&fp, rc);
+  rc = cfc_pref_free_acc_destroy(prefs->alloc, &raw, rc);
+  return cfc_pref_cfs_path_destroy(prefs->alloc, &cpath, rc);
+}
+
+/**
+ * @brief Destroys `cpath` when `is_inited == CFC_TRUE` while preserving
+ * `prev_err`.
+ * @param alloc Optional custom allocator.
+ * @param cpath Target `cfs_path` instance.
+ * @param is_inited `CFC_TRUE` if `cpath` was initialized.
+ * @param prev_err Previously accumulated error.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_pref_cfs_opt_path_destroy(const cfc_allocator_t *alloc, cfs_path *cpath,
+                              cfc_bool_e is_inited, cfc_error_e prev_err) {
+  if (is_inited == CFC_TRUE) {
+    return cfc_pref_cfs_path_destroy(alloc, cpath, prev_err);
+  }
+  return prev_err;
+}
+
+/**
+ * @brief Best-effort unlinks a temporary `<file_path>.tmp` file when
+ * `should_unlink == CFC_TRUE`, preserving `prev_err`.
+ * @param tmp_path Path to `.tmp` file (safe when `should_unlink == CFC_FALSE`).
+ * @param should_unlink `CFC_TRUE` if `.tmp` file exists and flush failed.
+ * @param prev_err Previously accumulated error.
+ * @return `prev_err` unchanged.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_pref_unlink_tmp_destroy(
+    const char *tmp_path, cfc_bool_e should_unlink, cfc_error_e prev_err) {
+  int rm_rc;
+
+  if (should_unlink == CFC_TRUE) {
+    rm_rc = remove(tmp_path);
+    return (cfc_error_e)((int)prev_err + (rm_rc * 0));
+  }
+  return prev_err;
+}
+
+/**
+ * @brief Atomically renames `src` over `dst` via `cfs_rename`.
+ * @param src Non-NULL initialized source `cfs_path`.
+ * @param dst Non-NULL initialized destination `cfs_path`.
+ * @return `CFC_OK` on success, or `CFC_ERR_IO`.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_pref_cfs_rename(const cfs_path *src,
+                                                      const cfs_path *dst) {
+  cfs_error_code ec;
+  cfs_errc cfs_rc;
+
+  memset(&ec, 0, sizeof(ec));
+  cfs_rc = cfs_rename(src, dst, &ec);
+  if (cfs_rc != cfs_errc_success) {
+    return cfc_pref_map_cfs_io_destroy(cfs_rc);
+  }
+  return CFC_OK;
 }
 
 /**
@@ -1055,71 +1174,78 @@ cfc_pref_flush_cfs_json(const cfc_preferences_t *prefs) {
   size_t nwritten;
   cfs_path src_p;
   cfs_path dst_p;
-  cfs_error_code ec;
-  cfs_errc cfs_rc;
+  cfc_bool_e tmp_created;
+  cfc_bool_e src_inited;
+  cfc_bool_e dst_inited;
   cfc_error_e rc;
 
   json_str = NULL;
+  tmp_raw = NULL;
+  tmp_path = NULL;
+  fp = NULL;
+  tmp_created = CFC_FALSE;
+  src_inited = CFC_FALSE;
+  dst_inited = CFC_FALSE;
+
   rc = cfc_pref_serialize_json(prefs, &json_str);
   if (rc != CFC_OK) {
     return rc;
   }
 
   path_len = strlen(prefs->file_path);
-  tmp_raw = NULL;
   rc = cfc_alloc_malloc(prefs->alloc, path_len + 5u, &tmp_raw);
   if (rc != CFC_OK) {
-    return cfc_pref_json_str_destroy(json_str, rc);
+    goto cleanup;
   }
   tmp_path = (char *)tmp_raw;
   memcpy(tmp_path, prefs->file_path, path_len);
   memcpy(tmp_path + path_len, ".tmp", 5u);
 
-  fp = NULL;
   rc = cfc_pref_fopen(tmp_path, "wb", &fp);
   if (rc != CFC_OK) {
-    return cfc_pref_free_acc_destroy(prefs->alloc, &tmp_raw,
-                                     cfc_pref_json_str_destroy(json_str, rc));
+    goto cleanup;
   }
+  tmp_created = CFC_TRUE;
 
   json_len = strlen(json_str);
   nwritten = fwrite(json_str, 1u, json_len, fp);
-  rc = cfc_pref_json_str_destroy(
-      json_str, cfc_pref_fclose_destroy(
-                    fp, (cfc_error_e)((int)CFC_OK + ((int)nwritten * 0))));
+  rc = cfc_pref_fclose_destroy(
+      fp, (cfc_error_e)((int)CFC_OK + ((int)nwritten * 0)));
+  fp = NULL;
+  rc = cfc_pref_json_str_destroy(json_str, rc);
+  json_str = NULL;
 
   rc = cfc_pref_err_acc_destroy(
       cfc_pref_apply_owner_only_perms(prefs->alloc, tmp_path), rc);
   if (rc != CFC_OK) {
-    return cfc_pref_free_acc_destroy(prefs->alloc, &tmp_raw, rc);
+    goto cleanup;
   }
 
   rc = cfc_pref_cfs_init_utf8(prefs->alloc, tmp_path, &src_p);
   if (rc != CFC_OK) {
-    return cfc_pref_free_acc_destroy(prefs->alloc, &tmp_raw, rc);
+    goto cleanup;
   }
+  src_inited = CFC_TRUE;
+
   rc = cfc_pref_cfs_init_utf8(prefs->alloc, prefs->file_path, &dst_p);
   if (rc != CFC_OK) {
-    return cfc_pref_free_acc_destroy(
-        prefs->alloc, &tmp_raw,
-        cfc_pref_cfs_path_destroy(prefs->alloc, &src_p, rc));
+    goto cleanup;
   }
+  dst_inited = CFC_TRUE;
 
-  memset(&ec, 0, sizeof(ec));
-  cfs_rc = cfs_rename(&src_p, &dst_p, &ec);
-  if (cfs_rc != cfs_errc_success) {
-    return cfc_pref_free_acc_destroy(
-        prefs->alloc, &tmp_raw,
-        cfc_pref_cfs_path_destroy(
-            prefs->alloc, &dst_p,
-            cfc_pref_cfs_path_destroy(prefs->alloc, &src_p,
-                                      cfc_pref_map_cfs_io_destroy(cfs_rc))));
+  rc = cfc_pref_cfs_rename(&src_p, &dst_p);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
-  return cfc_pref_free_acc_destroy(
-      prefs->alloc, &tmp_raw,
-      cfc_pref_cfs_path_destroy(
-          prefs->alloc, &dst_p,
-          cfc_pref_cfs_path_destroy(prefs->alloc, &src_p, CFC_OK)));
+  tmp_created = CFC_FALSE;
+  rc = CFC_OK;
+
+cleanup:
+  rc = cfc_pref_cfs_opt_path_destroy(prefs->alloc, &dst_p, dst_inited, rc);
+  rc = cfc_pref_cfs_opt_path_destroy(prefs->alloc, &src_p, src_inited, rc);
+  rc = cfc_pref_unlink_tmp_destroy(tmp_path, tmp_created, rc);
+  rc = cfc_pref_json_str_destroy(json_str, rc);
+  return cfc_pref_free_acc_destroy(prefs->alloc, &tmp_raw, rc);
 }
 
 /* ========================================================================== */
@@ -1159,9 +1285,28 @@ cfc_pref_get_orm_destroy(const cfc_room_db_t *db, c_orm_db_t **out_orm) {
 }
 
 /**
- * @brief Finalizes a `c_orm_query_t *` statement while preserving `prev_err`.
+ * @brief Prepares a SQL statement via `orm_db->vtable->prepare`.
  * @param orm_db Non-NULL `c_orm_db_t *`.
- * @param q Non-NULL prepared statement.
+ * @param sql Non-NULL SQL statement string.
+ * @param out_q Non-NULL output receiving prepared statement.
+ * @return `CFC_OK` or `CFC_ERR_DB`.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_pref_orm_prepare_destroy(
+    c_orm_db_t *orm_db, const char *sql, c_orm_query_t **out_q) {
+  c_orm_error_t orm_rc;
+
+  orm_rc = orm_db->vtable->prepare(orm_db, sql, out_q);
+  if (orm_rc != C_ORM_OK) {
+    return cfc_pref_map_orm_db_destroy(orm_rc);
+  }
+  return CFC_OK;
+}
+
+/**
+ * @brief Finalizes a `c_orm_query_t *` statement (safe when NULL) while
+ * preserving `prev_err`.
+ * @param orm_db Non-NULL `c_orm_db_t *`.
+ * @param q Prepared statement (or NULL).
  * @param prev_err Previously accumulated error.
  * @return `prev_err` if non-OK, otherwise `CFC_OK` or `CFC_ERR_DB`.
  */
@@ -1169,6 +1314,9 @@ static CFC_NO_DISCARD cfc_error_e cfc_pref_orm_finalize_destroy(
     c_orm_db_t *orm_db, c_orm_query_t *q, cfc_error_e prev_err) {
   c_orm_error_t fin_rc;
 
+  if (q == NULL) {
+    return prev_err;
+  }
   fin_rc = orm_db->vtable->finalize(q);
   if (fin_rc != C_ORM_OK) {
     return cfc_pref_err_acc_destroy(cfc_pref_map_orm_db_destroy(fin_rc),
@@ -1240,6 +1388,8 @@ cfc_pref_load_room_sqlite(cfc_preferences_t *prefs) {
   rc = cfc_pref_get_orm_destroy(prefs->room_db, &orm_db);
 
   q = NULL;
+  dup_s = NULL;
+  dup_b = NULL;
   orm_rc = orm_db->vtable->prepare(
       orm_db,
       "SELECT pref_key, pref_type, pref_val, pref_blob FROM _cfc_preferences",
@@ -1252,8 +1402,8 @@ cfc_pref_load_room_sqlite(cfc_preferences_t *prefs) {
     has_row = 0;
     orm_rc = orm_db->vtable->step(q, &has_row);
     if (orm_rc != C_ORM_OK) {
-      return cfc_pref_orm_finalize_destroy(orm_db, q,
-                                           cfc_pref_map_orm_db_destroy(orm_rc));
+      rc = cfc_pref_map_orm_db_destroy(orm_rc);
+      goto cleanup;
     }
     if (has_row == 0) {
       break;
@@ -1262,26 +1412,26 @@ cfc_pref_load_room_sqlite(cfc_preferences_t *prefs) {
     rkey = NULL;
     orm_rc = orm_db->vtable->get_string(q, 0, &rkey);
     if (orm_rc != C_ORM_OK) {
-      return cfc_pref_orm_finalize_destroy(orm_db, q,
-                                           cfc_pref_map_orm_db_destroy(orm_rc));
+      rc = cfc_pref_map_orm_db_destroy(orm_rc);
+      goto cleanup;
     }
     if (rkey == NULL || rkey[0] == '\0') {
-      return cfc_pref_orm_finalize_destroy(orm_db, q, CFC_ERR_PARSE);
+      rc = CFC_ERR_PARSE;
+      goto cleanup;
     }
 
     rtype = 0;
     orm_rc = orm_db->vtable->get_int32(q, 1, &rtype);
     if (orm_rc != C_ORM_OK) {
-      return cfc_pref_orm_finalize_destroy(
-          orm_db, q, cfc_pref_map_orm_parse_destroy(orm_rc));
+      rc = cfc_pref_map_orm_parse_destroy(orm_rc);
+      goto cleanup;
     }
     if (rtype < (int32_t)CFC_PREF_VAL_STRING ||
         rtype > (int32_t)CFC_PREF_VAL_SECRET) {
-      return cfc_pref_orm_finalize_destroy(orm_db, q, CFC_ERR_PARSE);
+      rc = CFC_ERR_PARSE;
+      goto cleanup;
     }
 
-    dup_s = NULL;
-    dup_b = NULL;
     rblob_len = 0u;
     iv = (int64_t)0;
     dv = 0.0;
@@ -1290,15 +1440,13 @@ cfc_pref_load_room_sqlite(cfc_preferences_t *prefs) {
       rblob = NULL;
       orm_rc = orm_db->vtable->get_blob(q, 3, &rblob, &rblob_len);
       if (orm_rc != C_ORM_OK) {
-        return cfc_pref_orm_finalize_destroy(
-            orm_db, q, cfc_pref_map_orm_db_destroy(orm_rc));
+        rc = cfc_pref_map_orm_db_destroy(orm_rc);
+        goto cleanup;
       }
       if (rblob_len > 0u) {
         rc = cfc_alloc_malloc(prefs->alloc, rblob_len, &dup_b);
         if (rc != CFC_OK) {
-          cfc_error_e clean_rc;
-          clean_rc = cfc_pref_orm_finalize_destroy(orm_db, q, rc);
-          return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+          goto cleanup;
         }
         memcpy(dup_b, rblob, rblob_len);
       }
@@ -1306,33 +1454,33 @@ cfc_pref_load_room_sqlite(cfc_preferences_t *prefs) {
       rval = NULL;
       orm_rc = orm_db->vtable->get_string(q, 2, &rval);
       if (orm_rc != C_ORM_OK) {
-        return cfc_pref_orm_finalize_destroy(
-            orm_db, q, cfc_pref_map_orm_parse_destroy(orm_rc));
+        rc = cfc_pref_map_orm_parse_destroy(orm_rc);
+        goto cleanup;
       }
       if (rval == NULL) {
-        return cfc_pref_orm_finalize_destroy(orm_db, q, CFC_ERR_PARSE);
+        rc = CFC_ERR_PARSE;
+        goto cleanup;
       }
       if (rtype == (int32_t)CFC_PREF_VAL_STRING ||
           rtype == (int32_t)CFC_PREF_VAL_SECRET) {
         rc = cfc_strdup(prefs->alloc, rval, &dup_s);
         if (rc != CFC_OK) {
-          cfc_error_e clean_rc;
-          clean_rc = cfc_pref_orm_finalize_destroy(orm_db, q, rc);
-          return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+          goto cleanup;
         }
       } else if (rtype == (int32_t)CFC_PREF_VAL_FLOAT64) {
         errno = 0;
         endp = NULL;
         dv = strtod(rval, &endp);
         if (errno == ERANGE || endp == rval || *endp != '\0') {
-          return cfc_pref_orm_finalize_destroy(orm_db, q, CFC_ERR_PARSE);
+          rc = CFC_ERR_PARSE;
+          goto cleanup;
         }
       } else {
         pok = CFC_FALSE;
         rc = cfc_pref_parse_i64_destroy(rval, &iv, &pok);
         if (pok == CFC_FALSE) {
-          return cfc_pref_orm_finalize_destroy(
-              orm_db, q, cfc_pref_err_acc_destroy(CFC_ERR_PARSE, rc));
+          rc = cfc_pref_err_acc_destroy(CFC_ERR_PARSE, rc);
+          goto cleanup;
         }
       }
     }
@@ -1340,20 +1488,14 @@ cfc_pref_load_room_sqlite(cfc_preferences_t *prefs) {
     slot = NULL;
     rc = cfc_pref_ensure_slot(prefs, rkey, &slot);
     if (rc != CFC_OK) {
-      cfc_error_e clean_rc;
-      void *sraw;
-      sraw = (void *)dup_s;
-      clean_rc = cfc_pref_orm_finalize_destroy(
-          orm_db, q,
-          cfc_pref_free_acc_destroy(
-              prefs->alloc, &sraw,
-              cfc_pref_free_acc_destroy(prefs->alloc, &dup_b, rc)));
-      return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+      goto cleanup;
     }
+    rc = cfc_pref_clear_entry_val_destroy(prefs->alloc, slot, rc);
     slot->type = (cfc_pref_val_type_e)rtype;
     if (slot->type == CFC_PREF_VAL_STRING ||
         slot->type == CFC_PREF_VAL_SECRET) {
       slot->str_val = dup_s;
+      dup_s = NULL;
       if (slot->type == CFC_PREF_VAL_SECRET) {
         prefs->has_secrets = CFC_TRUE;
       }
@@ -1367,11 +1509,15 @@ cfc_pref_load_room_sqlite(cfc_preferences_t *prefs) {
       slot->bool_val = (iv != (int64_t)0) ? CFC_TRUE : CFC_FALSE;
     } else {
       slot->blob_data = (unsigned char *)dup_b;
+      dup_b = NULL;
       slot->blob_len = rblob_len;
     }
   }
 
-  return cfc_pref_orm_finalize_destroy(orm_db, q, CFC_OK);
+cleanup:
+  rc = cfc_pref_scrub_free_str_destroy(prefs->alloc, &dup_s, rc);
+  rc = cfc_pref_free_acc_destroy(prefs->alloc, &dup_b, rc);
+  return cfc_pref_orm_finalize_destroy(orm_db, q, rc);
 }
 
 /**
@@ -1465,48 +1611,49 @@ static CFC_NO_DISCARD cfc_error_e
 cfc_pref_flush_room_sqlite(const cfc_preferences_t *prefs) {
   c_orm_db_t *orm_db;
   c_orm_query_t *q;
-  c_orm_error_t orm_rc;
   size_t i;
   cfc_error_e rc;
 
   orm_db = NULL;
+  q = NULL;
   rc = cfc_pref_get_orm_destroy(prefs->room_db, &orm_db);
 
-  rc = cfc_pref_err_acc_destroy(cfc_room_db_begin_transaction(prefs->room_db),
-                                rc);
+  rc = cfc_room_db_begin_transaction(prefs->room_db);
   if (rc != CFC_OK) {
     return rc;
   }
 
   rc = cfc_room_db_execute(prefs->room_db, "DELETE FROM _cfc_preferences");
   if (rc != CFC_OK) {
-    return cfc_pref_room_rollback_destroy(prefs->room_db, rc);
+    goto cleanup;
   }
 
   for (i = 0u; i < prefs->count; ++i) {
-    q = NULL;
-    orm_rc = orm_db->vtable->prepare(
+    rc = cfc_pref_orm_prepare_destroy(
         orm_db,
         "INSERT INTO _cfc_preferences(pref_key, pref_type, pref_val, "
         "pref_blob) VALUES (?, ?, ?, ?)",
         &q);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_pref_room_rollback_destroy(
-          prefs->room_db, cfc_pref_map_orm_db_destroy(orm_rc));
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
 
     rc = cfc_pref_bind_and_step_row(orm_db, q, &prefs->entries[i]);
     if (rc != CFC_OK) {
-      return cfc_pref_room_rollback_destroy(
-          prefs->room_db, cfc_pref_orm_finalize_destroy(orm_db, q, rc));
+      goto cleanup;
     }
     rc = cfc_pref_orm_finalize_destroy(orm_db, q, CFC_OK);
+    q = NULL;
     if (rc != CFC_OK) {
-      return cfc_pref_room_rollback_destroy(prefs->room_db, rc);
+      goto cleanup;
     }
   }
 
   return cfc_room_db_commit_transaction(prefs->room_db);
+
+cleanup:
+  rc = cfc_pref_orm_finalize_destroy(orm_db, q, rc);
+  return cfc_pref_room_rollback_destroy(prefs->room_db, rc);
 }
 #endif
 
@@ -1800,14 +1947,14 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_open(
   if (eff_path != NULL && eff_path[0] != '\0') {
     rc = cfc_strdup(prefs->alloc, eff_path, &prefs->file_path);
     if (rc != CFC_OK) {
-      return cfc_pref_open_rollback_destroy(&prefs, rc);
+      goto cleanup;
     }
   }
 
   if (backend == CFC_PREFS_BACKEND_CFS_JSON) {
     rc = cfc_pref_load_cfs_json(prefs);
     if (rc != CFC_OK) {
-      return cfc_pref_open_rollback_destroy(&prefs, rc);
+      goto cleanup;
     }
   } else if (backend == CFC_PREFS_BACKEND_ROOM_SQLITE) {
 #ifndef CFC_NO_ROOM
@@ -1821,25 +1968,28 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_open(
       rcfg.allocator = prefs->alloc;
       rc = cfc_room_db_open(&rcfg, &prefs->room_db);
       if (rc != CFC_OK) {
-        return cfc_pref_open_rollback_destroy(&prefs, rc);
+        goto cleanup;
       }
       prefs->owns_room_db = CFC_TRUE;
     }
     rc = cfc_pref_load_room_sqlite(prefs);
     if (rc != CFC_OK) {
-      return cfc_pref_open_rollback_destroy(&prefs, rc);
+      goto cleanup;
     }
 #endif
   } else if (backend == CFC_PREFS_BACKEND_WASM_STORAGE) {
     rc = cfc_pref_load_wasm(prefs);
     if (rc != CFC_OK) {
-      return cfc_pref_open_rollback_destroy(&prefs, rc);
+      goto cleanup;
     }
   }
 
   prefs->is_dirty = CFC_FALSE;
   *out_prefs = prefs;
   return CFC_OK;
+
+cleanup:
+  return cfc_pref_open_rollback_destroy(&prefs, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_preferences_flush(cfc_preferences_t *prefs) {
@@ -1946,7 +2096,7 @@ cfc_pref_put_str_internal(cfc_preferences_t *prefs, const char *key,
                           cfc_pref_val_type_e val_type, const char *str_val) {
   char *dup_val;
   cfc_pref_entry_t *slot;
-  void *raw;
+  cfc_pref_entry_t old_val;
   cfc_error_e rc;
 
   if (prefs == NULL || key == NULL || key[0] == '\0' || str_val == NULL) {
@@ -1960,27 +2110,35 @@ cfc_pref_put_str_internal(cfc_preferences_t *prefs, const char *key,
   slot = NULL;
   rc = cfc_pref_ensure_slot(prefs, key, &slot);
   if (rc != CFC_OK) {
-    raw = (void *)dup_val;
-    return cfc_pref_free_acc_destroy(prefs->alloc, &raw, rc);
+    goto cleanup;
   }
-  rc = cfc_pref_clear_entry_val_destroy(prefs->alloc, slot, CFC_OK);
-  if (rc != CFC_OK) {
-    raw = (void *)dup_val;
-    return cfc_pref_free_acc_destroy(prefs->alloc, &raw, rc);
-  }
+
+  old_val = *slot;
   slot->type = val_type;
   slot->str_val = dup_val;
+  slot->blob_data = NULL;
+  slot->blob_len = 0u;
+  dup_val = NULL;
+  prefs->is_dirty = CFC_TRUE;
   if (val_type == CFC_PREF_VAL_SECRET) {
     prefs->has_secrets = CFC_TRUE;
+  }
+
+  rc = cfc_pref_clear_entry_val_destroy(prefs->alloc, &old_val, CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 
 #ifndef CFC_NO_SIGNALS
   rc = cfc_pref_notify_key_observers(prefs, key, slot);
   if (rc != CFC_OK) {
-    return rc;
+    goto cleanup;
   }
 #endif
   return cfc_pref_commit_mutation(prefs);
+
+cleanup:
+  return cfc_pref_scrub_free_str_destroy(prefs->alloc, &dup_val, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_preferences_set_string(cfc_preferences_t *prefs,
@@ -2026,6 +2184,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_pref_put_scalar(
     cfc_preferences_t *prefs, const char *key, cfc_pref_val_type_e val_type,
     int32_t i32_v, int64_t i64_v, double f64_v, cfc_bool_e bool_v) {
   cfc_pref_entry_t *slot;
+  cfc_pref_entry_t old_val;
   cfc_error_e rc;
 
   if (prefs == NULL || key == NULL || key[0] == '\0') {
@@ -2036,15 +2195,21 @@ static CFC_NO_DISCARD cfc_error_e cfc_pref_put_scalar(
   if (rc != CFC_OK) {
     return rc;
   }
-  rc = cfc_pref_clear_entry_val_destroy(prefs->alloc, slot, CFC_OK);
-  if (rc != CFC_OK) {
-    return rc;
-  }
+  old_val = *slot;
   slot->type = val_type;
+  slot->str_val = NULL;
+  slot->blob_data = NULL;
+  slot->blob_len = 0u;
   slot->i32_val = i32_v;
   slot->i64_val = i64_v;
   slot->f64_val = f64_v;
   slot->bool_val = bool_v;
+  prefs->is_dirty = CFC_TRUE;
+
+  rc = cfc_pref_clear_entry_val_destroy(prefs->alloc, &old_val, CFC_OK);
+  if (rc != CFC_OK) {
+    return rc;
+  }
 
 #ifndef CFC_NO_SIGNALS
   rc = cfc_pref_notify_key_observers(prefs, key, slot);
@@ -2169,6 +2334,7 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_set_binary(cfc_preferences_t *prefs,
                                                       size_t len) {
   void *dup_blob;
   cfc_pref_entry_t *slot;
+  cfc_pref_entry_t old_val;
   cfc_error_e rc;
 
   if (prefs == NULL || key == NULL || key[0] == '\0' ||
@@ -2187,23 +2353,31 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_set_binary(cfc_preferences_t *prefs,
   slot = NULL;
   rc = cfc_pref_ensure_slot(prefs, key, &slot);
   if (rc != CFC_OK) {
-    return cfc_pref_free_acc_destroy(prefs->alloc, &dup_blob, rc);
+    goto cleanup;
   }
-  rc = cfc_pref_clear_entry_val_destroy(prefs->alloc, slot, CFC_OK);
-  if (rc != CFC_OK) {
-    return cfc_pref_free_acc_destroy(prefs->alloc, &dup_blob, rc);
-  }
+  old_val = *slot;
   slot->type = CFC_PREF_VAL_BINARY;
+  slot->str_val = NULL;
   slot->blob_data = (unsigned char *)dup_blob;
   slot->blob_len = len;
+  dup_blob = NULL;
+  prefs->is_dirty = CFC_TRUE;
+
+  rc = cfc_pref_clear_entry_val_destroy(prefs->alloc, &old_val, CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
 
 #ifndef CFC_NO_SIGNALS
   rc = cfc_pref_notify_key_observers(prefs, key, slot);
   if (rc != CFC_OK) {
-    return rc;
+    goto cleanup;
   }
 #endif
   return cfc_pref_commit_mutation(prefs);
+
+cleanup:
+  return cfc_pref_free_acc_destroy(prefs->alloc, &dup_blob, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e
@@ -2279,6 +2453,7 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_remove_key(cfc_preferences_t *prefs,
         prefs->entries[j] = prefs->entries[j + 1u];
       }
       prefs->count -= 1u;
+      prefs->is_dirty = CFC_TRUE;
       if (rc != CFC_OK) {
         return rc;
       }
@@ -2311,19 +2486,17 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_clear_all(cfc_preferences_t *prefs) {
     err = cfc_pref_free_acc_destroy(prefs->alloc, &key_raw, err);
   }
   prefs->count = 0u;
-  if (err != CFC_OK) {
-    return err;
-  }
+  prefs->is_dirty = CFC_TRUE;
 
 #ifndef CFC_NO_SIGNALS
   for (i = 0u; i < prefs->obs_count; ++i) {
-    err = cfc_signal_set(prefs->observers[i].signal,
-                         prefs->observers[i].default_val);
-    if (err != CFC_OK) {
-      return err;
-    }
+    err = cfc_pref_sig_set_acc_destroy(prefs->observers[i].signal,
+                                       prefs->observers[i].default_val, err);
   }
 #endif
+  if (err != CFC_OK) {
+    return err;
+  }
   return cfc_pref_commit_mutation(prefs);
 }
 
@@ -2398,8 +2571,7 @@ cfc_preferences_observe_key(cfc_preferences_t *prefs, const char *key,
   if (type == CFC_SIGNAL_TYPE_STRING && default_payload.str_val != NULL) {
     rc = cfc_strdup(prefs->alloc, default_payload.str_val, &dup_def_str);
     if (rc != CFC_OK) {
-      raw = (void *)dup_key;
-      return cfc_pref_free_acc_destroy(prefs->alloc, &raw, rc);
+      goto cleanup;
     }
     def_copy.str_val = dup_def_str;
   }
@@ -2418,11 +2590,7 @@ cfc_preferences_observe_key(cfc_preferences_t *prefs, const char *key,
                                                            &sopts, &sig),
                                 rc);
   if (rc != CFC_OK) {
-    void *sraw;
-    raw = (void *)dup_key;
-    sraw = (void *)dup_def_str;
-    return cfc_pref_free_acc_destroy(
-        prefs->alloc, &raw, cfc_pref_free_acc_destroy(prefs->alloc, &sraw, rc));
+    goto cleanup;
   }
 
   prefs->observers[prefs->obs_count].key = dup_key;
@@ -2432,5 +2600,11 @@ cfc_preferences_observe_key(cfc_preferences_t *prefs, const char *key,
   prefs->obs_count += 1u;
   *out_signal = sig;
   return CFC_OK;
+
+cleanup:
+  raw = (void *)dup_def_str;
+  rc = cfc_pref_free_acc_destroy(prefs->alloc, &raw, rc);
+  raw = (void *)dup_key;
+  return cfc_pref_free_acc_destroy(prefs->alloc, &raw, rc);
 #endif
 }

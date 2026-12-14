@@ -37,6 +37,26 @@ CFC_NO_DISCARD cfc_error_e cfc_form_free_acc_destroy(
   return cfc_form_err_acc_destroy(rc, prev_err);
 }
 
+#ifndef CFC_NO_SIGNALS
+CFC_NO_DISCARD cfc_error_e cfc_form_sig_i32_acc_destroy(cfc_signal_t *sig,
+                                                        int32_t val,
+                                                        cfc_error_e prev_err) {
+  return cfc_form_err_acc_destroy(cfc_signal_int32_set(sig, val), prev_err);
+}
+
+CFC_NO_DISCARD cfc_error_e cfc_form_sig_bool_acc_destroy(cfc_signal_t *sig,
+                                                         cfc_bool_e val,
+                                                         cfc_error_e prev_err) {
+  return cfc_form_err_acc_destroy(cfc_signal_bool_set(sig, val), prev_err);
+}
+
+CFC_NO_DISCARD cfc_error_e cfc_form_sig_str_acc_destroy(cfc_signal_t *sig,
+                                                        const char *val,
+                                                        cfc_error_e prev_err) {
+  return cfc_form_err_acc_destroy(cfc_signal_string_set(sig, val), prev_err);
+}
+#endif
+
 CFC_NO_DISCARD cfc_error_e cfc_form_parse_i64_destroy(const char *str,
                                                       int64_t *out_val,
                                                       cfc_bool_e *out_ok) {
@@ -808,6 +828,20 @@ CFC_NO_DISCARD cfc_error_e cfc_form_orm_populate_col_destroy(
   return CFC_OK;
 }
 
+CFC_NO_DISCARD cfc_error_e
+cfc_form_orm_check_valid_destroy(const c_orm_table_meta_t *meta,
+                                 const void *entity_buf, cfc_bool_e *out_ok) {
+  c_orm_error_t orm_rc;
+
+  orm_rc = c_orm_validate(meta, entity_buf);
+  if (orm_rc != C_ORM_OK) {
+    *out_ok = CFC_FALSE;
+    return (cfc_error_e)((int)CFC_OK + ((int)orm_rc * 0));
+  }
+  *out_ok = CFC_TRUE;
+  return CFC_OK;
+}
+
 CFC_NO_DISCARD cfc_error_e cfc_validator_orm_column(
     cfc_form_control_t *ctrl, cfc_signal_payload_u value, void *userdata,
     cfc_bool_e *out_valid, const char **out_error_msg) {
@@ -817,7 +851,6 @@ CFC_NO_DISCARD cfc_error_e cfc_validator_orm_column(
   size_t i;
   cfc_bool_e col_ok;
   const char *msg;
-  c_orm_error_t orm_rc;
   cfc_error_e rc;
 
   if (ctrl == NULL || userdata == NULL || out_valid == NULL) {
@@ -867,31 +900,25 @@ CFC_NO_DISCARD cfc_error_e cfc_validator_orm_column(
   msg = NULL;
   rc = cfc_form_orm_populate_col_destroy(ctrl, value, col, buf, &col_ok, &msg);
   if (col_ok == CFC_FALSE) {
-    return cfc_form_free_acc_destroy(
-        ctrl->alloc, &buf,
-        cfc_form_err_acc_destroy(
-            cfc_val_result_destroy(CFC_FALSE, msg, out_valid, out_error_msg),
-            rc));
+    rc = cfc_form_err_acc_destroy(
+        cfc_val_result_destroy(CFC_FALSE, msg, out_valid, out_error_msg), rc);
+    goto cleanup;
   }
 
-  orm_rc = c_orm_validate(args->meta, buf);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_form_free_acc_destroy(
-        ctrl->alloc, &buf,
-        cfc_form_err_acc_destroy(
-            cfc_val_result_destroy(
-                CFC_FALSE,
-                (const char
-                     *)((const char *)"Database schema constraint failed" +
-                        ((int)orm_rc * 0)),
-                out_valid, out_error_msg),
-            rc));
+  rc = cfc_form_err_acc_destroy(
+      cfc_form_orm_check_valid_destroy(args->meta, buf, &col_ok), rc);
+  if (col_ok == CFC_FALSE) {
+    rc = cfc_form_err_acc_destroy(
+        cfc_val_result_destroy(CFC_FALSE, "Database schema constraint failed",
+                               out_valid, out_error_msg),
+        rc);
+    goto cleanup;
   }
 
-  return cfc_form_free_acc_destroy(
-      ctrl->alloc, &buf,
-      cfc_form_err_acc_destroy(
-          cfc_val_result_destroy(CFC_TRUE, NULL, out_valid, out_error_msg),
-          rc));
+  rc = cfc_form_err_acc_destroy(
+      cfc_val_result_destroy(CFC_TRUE, NULL, out_valid, out_error_msg), rc);
+
+cleanup:
+  return cfc_form_free_acc_destroy(ctrl->alloc, &buf, rc);
 }
 #endif

@@ -26,15 +26,37 @@ cfc_room_rt_json_destroy(JSON_Value *val, cfc_error_e prev_err) {
 }
 
 /**
- * @brief Frees a `cdd-c` serialized string while preserving `prev_err`.
- * @param str Serialized heap string.
+ * @brief Frees a `cdd-c` serialized string `*str_ptr` and clears `*str_ptr`
+ * while preserving `prev_err`.
+ * @param str_ptr Non-NULL address of serialized heap string pointer.
  * @param prev_err Previously accumulated error code.
  * @return `prev_err` unchanged.
  */
 static CFC_NO_DISCARD cfc_error_e
-cfc_room_rt_str_destroy(char *str, cfc_error_e prev_err) {
+cfc_room_rt_str_destroy(char **str_ptr, cfc_error_e prev_err) {
+  char *str;
+
+  str = *str_ptr;
+  *str_ptr = NULL;
   return (cfc_error_e)((int)prev_err +
                        ((int)cdd_json_free_serialized_string(str) * 0));
+}
+
+/**
+ * @brief Serializes a `cdd-c` `JSON_Value` tree into `*out_str`.
+ * @param val Non-NULL `JSON_Value` root.
+ * @param out_str Non-NULL output receiving serialized heap string.
+ * @return `CFC_OK` on success, `CFC_ERR_NOMEM`, or `CFC_ERR_PARSE`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_room_rt_serialize_val(const JSON_Value *val, char **out_str) {
+  cdd_c_error_t cdd_rc;
+
+  cdd_rc = cdd_json_serialize_to_string(val, out_str);
+  if (cdd_rc != CDD_C_SUCCESS) {
+    return (cdd_rc == CDD_C_ERROR_MEMORY) ? CFC_ERR_NOMEM : CFC_ERR_PARSE;
+  }
+  return CFC_OK;
 }
 
 /**
@@ -105,6 +127,18 @@ cfc_room_rt_to_http_err(cfc_error_e err, cfc_bool_e is_ws) {
 }
 
 /**
+ * @brief Notifies `InvalidationTracker` for `table_name` and returns its
+ * status directly for `cleanup:` percolation.
+ * @param db Non-NULL Room database handle.
+ * @param table_name Non-NULL table name string.
+ * @return `CFC_OK` on success, or percolated tracker error.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_room_rt_notify_tbl_destroy(cfc_room_db_t *db, const char *table_name) {
+  return cfc_room_invalidation_notify_table(db, table_name);
+}
+
+/**
  * @brief Handles `"action": "upsert"` on an incoming real-time JSON object.
  * @param sync Non-NULL sync engine handle.
  * @param jobj Non-NULL root event `JSON_Object`.
@@ -117,7 +151,6 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_rt_handle_upsert(
   const char *etag_str;
   char *sub_json;
   void *entity_box;
-  cdd_c_error_t cdd_rc;
   cfc_error_e rc;
 
   if (entity_val == NULL || entity_val->type != JSONObject) {
@@ -134,29 +167,33 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_rt_handle_upsert(
   }
 
   sub_json = NULL;
-  cdd_rc = cdd_json_serialize_to_string(entity_val, &sub_json);
-  if (cdd_rc != CDD_C_SUCCESS) {
-    return (cdd_rc == CDD_C_ERROR_MEMORY) ? CFC_ERR_NOMEM : CFC_ERR_PARSE;
+  entity_box = NULL;
+  rc = cfc_room_rt_serialize_val(entity_val, &sub_json);
+  if (rc != CFC_OK) {
+    return rc;
   }
 
-  entity_box = NULL;
   rc = cfc_alloc_calloc(sync->alloc, 1u, sync->dao->meta->struct_size,
                         &entity_box);
   if (rc != CFC_OK) {
-    return cfc_room_rt_str_destroy(sub_json, rc);
+    goto cleanup;
   }
 
   rc = cfc_room_json_entity_from_string(sync->dao->meta, &sync->json_codec,
                                         sub_json, entity_box);
   if (rc != CFC_OK) {
-    return cfc_room_rt_entity_destroy(sync->dao->meta, sync->alloc, &entity_box,
-                                      cfc_room_rt_str_destroy(sub_json, rc));
+    goto cleanup;
   }
-  rc = cfc_room_rt_str_destroy(sub_json, CFC_OK);
-  return cfc_room_rt_entity_destroy(
-      sync->dao->meta, sync->alloc, &entity_box,
-      cfc_room_err_acc_destroy(
-          cfc_room_sync_apply_remote_entity(sync, entity_box, etag_str), rc));
+  rc = cfc_room_rt_str_destroy(&sub_json, CFC_OK);
+  rc = cfc_room_sync_apply_remote_entity(sync, entity_box, etag_str);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+
+cleanup:
+  rc =
+      cfc_room_rt_entity_destroy(sync->dao->meta, sync->alloc, &entity_box, rc);
+  return cfc_room_rt_str_destroy(&sub_json, rc);
 }
 
 /**
@@ -246,7 +283,7 @@ CFC_NO_DISCARD cfc_error_e cfc_room_sync_handle_realtime_json(
   JSON_Value *entity_val;
   const char *action_str;
   cdd_c_error_t cdd_rc;
-  cfc_error_e peek_rc;
+  cfc_error_e rc;
 
   if (sync == NULL || sync->dao == NULL || sync->dao->db == NULL ||
       json_payload == NULL || payload_len == 0u) {
@@ -259,56 +296,68 @@ CFC_NO_DISCARD cfc_error_e cfc_room_sync_handle_realtime_json(
     return (cdd_rc == CDD_C_ERROR_MEMORY) ? CFC_ERR_NOMEM : CFC_ERR_PARSE;
   }
   if (root->type != JSONObject) {
-    return cfc_room_rt_json_destroy(root, CFC_ERR_PARSE);
+    rc = CFC_ERR_PARSE;
+    goto cleanup;
   }
   jobj = root->object_val;
 
-  peek_rc = cfc_room_rt_peek_destroy(jobj, "action", &action_val);
+  rc = cfc_room_rt_peek_destroy(jobj, "action", &action_val);
   if (action_val != NULL && action_val->type != JSONString) {
-    return cfc_room_rt_json_destroy(
-        root, (cfc_error_e)((int)CFC_ERR_PARSE + (int)peek_rc));
+    rc = CFC_ERR_PARSE;
+    goto cleanup;
   }
 
-  peek_rc = cfc_room_rt_peek_destroy(jobj, "entity", &entity_val);
+  rc = cfc_room_rt_peek_destroy(jobj, "entity", &entity_val);
 
   action_str = (action_val != NULL)
                    ? action_val->string_val
                    : ((entity_val != NULL) ? "upsert" : "invalidate");
 
-  peek_rc = cfc_room_rt_peek_destroy(jobj, "table", &table_val);
+  rc = cfc_room_rt_peek_destroy(jobj, "table", &table_val);
   if (table_val != NULL) {
     if (table_val->type != JSONString || table_val->string_val[0] == '\0') {
-      return cfc_room_rt_json_destroy(
-          root, (cfc_error_e)((int)CFC_ERR_PARSE + (int)peek_rc));
+      rc = CFC_ERR_PARSE;
+      goto cleanup;
     }
     if (strcmp(table_val->string_val, sync->dao->meta->name) != 0) {
       if (strcmp(action_str, "invalidate") == 0) {
-        return cfc_room_rt_json_destroy(
-            root, cfc_room_invalidation_notify_table(sync->dao->db,
-                                                     table_val->string_val));
+        rc = cfc_room_rt_notify_tbl_destroy(sync->dao->db,
+                                            table_val->string_val);
       }
-      return cfc_room_rt_json_destroy(root, CFC_OK);
+      goto cleanup;
     }
   }
 
   if (strcmp(action_str, "invalidate") == 0) {
-    return cfc_room_rt_json_destroy(
-        root, cfc_room_invalidation_notify_table(sync->dao->db,
-                                                 sync->dao->meta->name));
+    rc = cfc_room_rt_notify_tbl_destroy(sync->dao->db, sync->dao->meta->name);
+    goto cleanup;
   }
   if (strcmp(action_str, "pull") == 0) {
-    return cfc_room_rt_json_destroy(root, cfc_room_sync_pull(sync));
+    rc = cfc_room_sync_pull(sync);
+    if (rc != CFC_OK) {
+      goto cleanup;
+    }
+    goto cleanup;
   }
   if (strcmp(action_str, "upsert") == 0) {
-    return cfc_room_rt_json_destroy(
-        root, cfc_room_rt_handle_upsert(sync, jobj, entity_val));
+    rc = cfc_room_rt_handle_upsert(sync, jobj, entity_val);
+    if (rc != CFC_OK) {
+      goto cleanup;
+    }
+    goto cleanup;
   }
   if (strcmp(action_str, "delete") == 0) {
-    return cfc_room_rt_json_destroy(root,
-                                    cfc_room_rt_handle_delete(sync, jobj));
+    rc = cfc_room_rt_handle_delete(sync, jobj);
+    if (rc != CFC_OK) {
+      goto cleanup;
+    }
+    goto cleanup;
   }
 
-  return cfc_room_rt_json_destroy(root, CFC_ERR_INVAL);
+  rc = CFC_ERR_INVAL;
+
+cleanup:
+  return cfc_room_rt_json_destroy(root, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_sync_handle_sse_event(

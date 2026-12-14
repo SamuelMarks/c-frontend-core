@@ -96,7 +96,7 @@ flowchart TD
         CORM["c-orm (SQLite / Postgres / MySQL / Migrations / OAuth2)"]
         CAH["c-abstract-http (HTTP / SSE / WebSockets / ThreadPool)"]
         CDDC["cdd-c (JSON DOM / Struct Reflection / Codecs)"]
-        CFS["c-fs & c89stringutils & c-str-span"]
+        CFS["c-fs & c89stringutils"]
     end
 
     CMN --> Bridges
@@ -377,7 +377,7 @@ For comprehensive tutorials on Room DAOs, offline-first OAuth2 sync, SQL-safe Da
 
 ### Option A: `FetchContent_MakeAvailable` (Recommended)
 
-`c-frontend-core` exposes both `c-frontend-core` and the namespaced alias target `cfc::cfc`. When cloned alongside sibling repositories (`../c-orm`, `../c-abstract-http`, `../cdd-c`, `../c-fs`, `../c-str-span`, `../c89stringutils`), `CMakeLists.txt` automatically discovers and reuses local checkouts before falling back to GitHub.
+`c-frontend-core` exposes both `c-frontend-core` and the namespaced alias target `cfc::cfc`. When cloned alongside sibling repositories (`../c-orm`, `../c-abstract-http`, `../cdd-c`, `../c-fs`, `../c89stringutils`, and transitive `../c-str-span`), `CMakeLists.txt` automatically discovers and reuses local checkouts before falling back to GitHub `master`.
 
 ```cmake
 cmake_minimum_required(VERSION 3.15)
@@ -427,7 +427,7 @@ target_link_libraries(my_app PRIVATE cfc::cfc)
 | CMake Option | Values / Default | Description |
 | :--- | :--- | :--- |
 | `BUILD_SHARED_LIBS` | `OFF` (default) / `ON` | Builds `c-frontend-core` as a shared library (`.dll` / `.dylib` / `.so`) with hidden default symbol visibility (`CFC_EXPORT`) instead of a static archive. |
-| `CFC_CRT_LINKAGE` | `"Shared"` (default) / `"Static"` | Controls MSVC CRT linkage (`MultiThreaded[Debug]DLL` `/MD` vs `MultiThreaded[Debug]` `/MT`) and propagates the matching CRT setting across all upstream dependencies (`c-orm`, `c-abstract-http`, `c-fs`, `cdd-c`, `c89stringutils`, `c-str-span`, `greatest`). Also honors `CDD_CRT_LINKAGE`. |
+| `CFC_CRT_LINKAGE` | `"Shared"` (default) / `"Static"` | Controls MSVC CRT linkage (`MultiThreaded[Debug]DLL` `/MD` vs `MultiThreaded[Debug]` `/MT`) and propagates the matching CRT setting across all enabled upstream dependencies (`c-orm`, `c-abstract-http`, `c-fs`, `cdd-c`, `c89stringutils`, `greatest`, and transitive `c-str-span`). Also honors `CDD_CRT_LINKAGE`. |
 | `CFC_CHARSET` | `"UNICODE"` (default) / `"ANSI"` | Defines `UNICODE` and `_UNICODE` (or `_MBCS`) on Win32 builds. Also honors `CDD_CHARSET`. |
 | `CFC_THREADING` | `"Multi-threaded"` (default) / `"Single-threaded"` | Links OS threads (`Threads::Threads`) when multi-threaded, or defines `CFC_SINGLE_THREADED=1` (compiling `cfc_mutex_t` to deterministic zero-cost no-ops and disabling upstream threading) when single-threaded. Also honors `CDD_THREADING`. |
 | `CFC_LTO` | `OFF` (default) / `ON` | Enables Link-Time / Interprocedural Optimization (`CheckIPOSupported`) when supported by the active toolchain. |
@@ -456,18 +456,17 @@ Every high-level subsystem can be compiled out individually for ultra-minimal em
 
 ## Upstream Ecosystem Dependencies
 
-All dependencies are resolved automatically via CMake `FetchContent_MakeAvailable` (checking sibling `../<repo>` checkouts first via `cfc_use_local_repo_if_exists`):
+All dependencies track `master` via CMake `FetchContent_MakeAvailable` (checking sibling `../${PROJECT_NAME}` checkouts first via `cfc_bind_local_dep` before falling back to GitHub, and only fetching dependencies required by the enabled subsystems):
 
 | Dependency | Repository | Role in `c-frontend-core` |
 | :--- | :--- | :--- |
 | **`c-orm`** | [`SamuelMarks/c-orm`](https://github.com/SamuelMarks/c-orm) | SQLite / PostgreSQL / MySQL driver vtables, metadata-driven CRUD/batch/upsert, SQL savepoints, schema migrations, parameterized query builder (`room_paging`), `c_orm_validate` form schema checks, and `c_orm_oauth2` token parsing & `ChaCha20-HMAC-SHA256` encryption (only fetched when `CFC_ENABLE_ROOM=ON`). |
 | **`c-abstract-http`** | [`SamuelMarks/c-abstract-http`](https://github.com/SamuelMarks/c-abstract-http) | Cross-platform `AbstractHttpMutex` synchronization (`cfc_mutex_t`), pluggable `HttpClient` REST transport, `CmpProgressBinding` cooperative cancellation, Server-Sent Events (`http_sse.h`), and WebSocket (`http_ws.h`) adapters. |
-| **`cdd-c`** | [`SamuelMarks/cdd-c`](https://github.com/SamuelMarks/cdd-c) | Strict C89 JSON DOM (`c_cdd/json_dom.h`), runtime struct reflection (`c_cdd/reflect.h`), RFC 7396 JSON Merge Patch, and generated `<struct>_to_json` / `<struct>_from_json` codecs powering `room_sync`, `preferences` (`CFS_JSON` & `WASM_STORAGE`), and `i18n` catalog loading (zero `parson` dependency). |
+| **`cdd-c`** | [`SamuelMarks/cdd-c`](https://github.com/SamuelMarks/cdd-c) | Strict C89 JSON DOM (`c_cdd/json_dom.h`), runtime struct reflection (`c_cdd/reflect.h`), RFC 7396 JSON Merge Patch, and generated `<struct>_to_json` / `<struct>_from_json` codecs powering `room_sync`, `preferences` (`CFS_JSON` & `WASM_STORAGE`), and `i18n` catalog loading (only fetched when `CFC_ENABLE_ROOM`, `CFC_ENABLE_PREFERENCES`, or `CFC_ENABLE_I18N` is `ON`). |
 | **`c-fs`** | [`SamuelMarks/c-fs`](https://github.com/SamuelMarks/c-fs) | Cross-platform UTF-8/wide-path filesystem operations, atomic temp-file renames, directory preparation for database snapshots, and `0600` owner-only secret store file permissions (`cfs_permissions`). |
-| **`c-str-span`** | [`SamuelMarks/c-str-span`](https://github.com/SamuelMarks/c-str-span) | Zero-allocation bounded string span primitives. |
-| **`c89stringutils`** | [`offscale/c89stringutils`](https://github.com/offscale/c89stringutils) | Portable C89 safe string formatting and manipulation utilities. |
+| **`c89stringutils`** | [`offscale/c89stringutils`](https://github.com/offscale/c89stringutils) | Portable C89 safe string formatting and manipulation utilities (linked privately for `string_safe.c`). |
 | **`c-ci`** | [`SamuelMarks/c-ci`](https://github.com/SamuelMarks/c-ci) | Cross-compiler CI matrix runners (Clang, GCC, MinGW, Cygwin, MSVC/Wine, Valgrind) and `libclang` AST pre-commit / CI static analysis gates. |
-| **`greatest`** | [`SamuelMarks/greatest`](https://github.com/SamuelMarks/greatest) | Single-header C89 unit testing harness driving `tests/test_*.c`. |
+| **`greatest`** | [`SamuelMarks/greatest`](https://github.com/SamuelMarks/greatest) | Single-header C89 unit testing harness driving `tests/test_*.c` (only fetched when testing is enabled). |
 
 ---
 

@@ -93,7 +93,9 @@ typedef struct cfc_history_entry {
  * @brief Concrete view-agnostic router state structure.
  */
 struct cfc_router {
-  /** @brief Custom allocator pointer (NULL uses default allocator). */
+  /** @brief Value-copied custom allocator vtable when `alloc != NULL`. */
+  cfc_allocator_t custom_alloc;
+  /** @brief Custom allocator pointer (`&custom_alloc`, or NULL for default). */
   const cfc_allocator_t *alloc;
   /** @brief View mount/unmount/destroy adapter callbacks. */
   cfc_view_ops_t view_ops;
@@ -178,8 +180,8 @@ cfc_route_request_cleanup_free(cfc_route_request_t *req);
 /**
  * @brief Parses a raw query string into key/value pairs on a route request.
  * @param req Non-NULL route request with req->alloc initialized.
- * @param raw_query Raw query substring (without leading '?'; may be "" or
- * NULL).
+ * @param raw_query Non-NULL raw query substring (without leading '?'; may be
+ * "").
  * @return CFC_OK on success, CFC_ERR_PARSE on invalid percent encoding, or
  * CFC_ERR_NOMEM on OOM.
  */
@@ -212,5 +214,17 @@ CFC_NO_DISCARD cfc_error_e cfc_router_match_pattern(
  */
 CFC_NO_DISCARD cfc_error_e cfc_router_navigate_internal(
     cfc_router_t *router, const char *uri_or_path, cfc_bool_e replace_current);
+
+/**
+ * @brief Emits a platform history bridge operation and accumulates any error
+ * with `prev_err`.
+ * @param router Non-NULL router handle.
+ * @param full_uri Canonical URI string for push/replace operations.
+ * @param op 0 = push, 1 = replace, 2 = back, 3 = forward.
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return `prev_err` if non-OK, otherwise bridge emit result.
+ */
+CFC_NO_DISCARD cfc_error_e cfc_router_emit_bridge_acc_destroy(
+    cfc_router_t *router, const char *full_uri, int op, cfc_error_e prev_err);
 
 #endif /* CFC_ROUTER_INTERNAL_H */

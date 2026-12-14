@@ -99,6 +99,8 @@ typedef struct cfc_room_observed_query {
   uint64_t sub_id;
   /** @brief Owned CFC_SIGNAL_TYPE_POINTER signal emitting snapshots. */
   cfc_signal_t *signal;
+  /** @brief Payload destructor callback for pre-adoption refresh cleanup. */
+  cfc_destructor_fn dtor_fn;
 } cfc_room_observed_query_t;
 #endif
 
@@ -120,6 +122,12 @@ struct cfc_room_dao {
   struct cfc_room_dao *next;
   /** @brief Optional attached offline-first synchronization engine. */
   cfc_room_sync_t *sync;
+  /** @brief Head of linked list of attached `cfc_room_paging_t` bridges. */
+  void *paging_head;
+  /** @brief Optional detach hook invoked when `dao` detaches from `db` or is
+   * destroyed. */
+  CFC_NO_DISCARD_FN_PTR cfc_error_e (*paging_detach_fn)(cfc_room_dao_t *dao,
+                                                        cfc_error_e prev_err);
 #ifndef CFC_NO_SIGNALS
   /** @brief Dynamic array of stable heap pointers to live observed queries. */
   cfc_room_observed_query_t **observed;
@@ -259,6 +267,17 @@ CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e
 cfc_room_orm_acc_destroy(c_orm_error_t orm_err, cfc_error_e prev_err);
 
 /**
+ * @brief Finalizes `query` (when non-NULL) and accumulates any driver finalize
+ * error with `prev_err`.
+ * @param orm_db Non-NULL `c-orm` database connection.
+ * @param query Prepared statement handle (may be NULL).
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return `prev_err` if non-OK, otherwise mapped finalize error.
+ */
+CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e cfc_room_stmt_fin_acc_destroy(
+    c_orm_db_t *orm_db, c_orm_query_t *query, cfc_error_e prev_err);
+
+/**
  * @brief Translates a c-fs error code and accumulates with prev_err.
  * @param cfs_err Integer cfs_errc code returned by c-fs.
  * @param prev_err Previously accumulated error (CFC_OK if none yet).
@@ -295,6 +314,18 @@ CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e
 cfc_room_mutex_unlock_destroy(cfc_mutex_t *mutex, cfc_error_e prev_err);
 
 /**
+ * @brief Rolls back an open Room transaction scope when `db->tx_depth >
+ * base_depth` while preserving `prev_err`.
+ * @param db Non-NULL Room database handle.
+ * @param base_depth Transaction depth recorded prior to `begin_transaction`.
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return `prev_err` if non-OK, otherwise rollback result.
+ */
+CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e
+cfc_room_tx_rollback_acc_destroy(cfc_room_db_t *db, size_t base_depth,
+                                 cfc_error_e prev_err);
+
+/**
  * @brief Double-quotes an SQL identifier ("name"), doubling embedded quotes.
  * @param ident Non-NULL NUL-terminated identifier string.
  * @param out_buf Non-NULL destination buffer.
@@ -325,15 +356,25 @@ CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e
 cfc_room_invalidation_tx_push(cfc_room_db_t *db, size_t new_depth);
 
 /**
- * @brief Merges dirty bits on inner savepoint commit or flushes notifications
- * when outermost transaction (`prev_depth == 1`) commits.
+ * @brief Flushes notifications when outermost transaction (`prev_depth == 1`)
+ * commits.
  * @param db Non-NULL Room database handle (with db->tx_depth already
- * decremented to prev_depth - 1).
- * @param prev_depth Previous transaction depth prior to commit (>= 1).
+ * decremented to 0).
  * @return CFC_OK on success, or percolated dispatch/observer error.
  */
 CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e
-cfc_room_invalidation_tx_commit(cfc_room_db_t *db, size_t prev_depth);
+cfc_room_invalidation_tx_commit(cfc_room_db_t *db);
+
+/**
+ * @brief Merges dirty bits on inner savepoint commit (`prev_depth >= 2`) while
+ * `db->mutex` is held.
+ * @param db Non-NULL Room database handle (mutex locked).
+ * @param prev_depth Inner savepoint depth prior to commit (`>= 2`).
+ * @return `CFC_OK` always.
+ */
+CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e
+cfc_room_invalidation_tx_merge_locked_destroy(cfc_room_db_t *db,
+                                              size_t prev_depth);
 
 /**
  * @brief Discards dirty bits for the rolled-back transaction/savepoint scope.
@@ -342,7 +383,7 @@ cfc_room_invalidation_tx_commit(cfc_room_db_t *db, size_t prev_depth);
  * @return CFC_OK always.
  */
 CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e
-cfc_room_invalidation_tx_rollback(cfc_room_db_t *db, size_t prev_depth);
+cfc_room_invalidation_tx_rollback_destroy(cfc_room_db_t *db, size_t prev_depth);
 
 /**
  * @brief Marks every registered table slot dirty and flushes notifications

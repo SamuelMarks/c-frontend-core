@@ -1,6 +1,11 @@
 # Build artifacts
 build/
 build_*/
+build*/
+build_clang
+build_coverage
+build_msvc_wine_shared
+build_msvc_wine_static
 cmake-build-*/
 _deps/
 CMakeFiles/

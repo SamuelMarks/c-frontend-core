@@ -2095,7 +2095,8 @@ TEST test_router_and_predictive_back_oom_and_fault_matrix(void) {
     fa.free_calls = 0;
     fa.fail_free_at = 1;
     rc = cfc_predictive_back_create(&alloc, &bad_cfg, &pb);
-    ASSERT_EQ(CFC_ERR_IO, rc);
+    ASSERT_EQ(CFC_ERR_INVAL, rc);
+    ASSERT_EQ(1, fa.free_calls);
     fa.fail_free_at = 0;
   }
 
@@ -2141,15 +2142,27 @@ TEST test_router_and_predictive_back_oom_and_fault_matrix(void) {
     ASSERT_EQ(CFC_ERR_INVAL, rc);
     st.fail_rc = CFC_OK;
 
-    /* Mount failure */
+    /* Mount failure on empty stack (active_depth == 0) */
     vctx.fail_mount_rc = CFC_ERR_IO;
     rc = cfc_router_navigate(r, "/a");
+    ASSERT_EQ(CFC_ERR_IO, rc);
+    vctx.fail_mount_rc = CFC_OK;
+
+    /* Mount failure with active entry (remounts "/a") and on back() */
+    rc = cfc_router_navigate(r, "/a");
+    ASSERT_EQ(CFC_OK, rc);
+    vctx.fail_mount_rc = CFC_ERR_IO;
+    rc = cfc_router_navigate(r, "/b");
     ASSERT_EQ(CFC_ERR_IO, rc);
     vctx.fail_mount_rc = CFC_OK;
 
     /* Unmount failure on push, replace, back, and destroy */
     rc = cfc_router_navigate(r, "/b");
     ASSERT_EQ(CFC_OK, rc);
+    vctx.fail_mount_rc = CFC_ERR_IO;
+    rc = cfc_router_back(r);
+    ASSERT_EQ(CFC_ERR_IO, rc);
+    vctx.fail_mount_rc = CFC_OK;
     vctx.fail_unmount_rc = CFC_ERR_IO;
     rc = cfc_router_navigate(r, "/a");
     ASSERT_EQ(CFC_ERR_IO, rc);
@@ -2179,18 +2192,29 @@ TEST test_router_and_predictive_back_oom_and_fault_matrix(void) {
     ASSERT_EQ(CFC_ERR_IO, rc);
     vctx.fail_destroy_rc = CFC_OK;
 
-    /* Forward branch prune error via state destructor failure */
-    rc = cfc_router_navigate(r, "/a");
-    ASSERT_EQ(CFC_OK, rc);
-    memset(&st, 0, sizeof(st));
-    rc = cfc_router_navigate_with_state(r, "/b", &st, mock_state_dtor);
-    ASSERT_EQ(CFC_OK, rc);
-    rc = cfc_router_back(r);
-    ASSERT_EQ(CFC_OK, rc);
-    st.fail_rc = CFC_ERR_CRYPTO;
-    rc = cfc_router_navigate(r, "/a");
-    ASSERT_EQ(CFC_ERR_CRYPTO, rc);
-    st.fail_rc = CFC_OK;
+    /* Multi-entry forward branch prune error still cleans up ALL forward
+     * entries without leaking trailing entries [i+1..stack_total-1]! */
+    {
+      mock_state_t st2;
+      memset(&st, 0, sizeof(st));
+      memset(&st2, 0, sizeof(st2));
+      rc = cfc_router_navigate(r, "/a");
+      ASSERT_EQ(CFC_OK, rc);
+      rc = cfc_router_navigate_with_state(r, "/b", &st, mock_state_dtor);
+      ASSERT_EQ(CFC_OK, rc);
+      rc = cfc_router_navigate_with_state(r, "/a", &st2, mock_state_dtor);
+      ASSERT_EQ(CFC_OK, rc);
+      rc = cfc_router_back(r);
+      ASSERT_EQ(CFC_OK, rc);
+      rc = cfc_router_back(r);
+      ASSERT_EQ(CFC_OK, rc);
+      st.fail_rc = CFC_ERR_CRYPTO;
+      rc = cfc_router_navigate(r, "/b");
+      ASSERT_EQ(CFC_ERR_CRYPTO, rc);
+      ASSERT_EQ(1, st.destroyed_count);
+      ASSERT_EQ(1, st2.destroyed_count);
+      st.fail_rc = CFC_OK;
+    }
 
     /* Recreate failure on back() when factory fails */
     vctx.fail_factory_rc = CFC_ERR_DB;
@@ -2198,11 +2222,16 @@ TEST test_router_and_predictive_back_oom_and_fault_matrix(void) {
     ASSERT_EQ(CFC_ERR_DB, rc);
     vctx.fail_factory_rc = CFC_OK;
 
-    /* push_view with malformed path %ZZ cleans up prebuilt_view */
+    /* push_view with malformed path %ZZ or NULL path cleans up prebuilt_view */
     pre = (mock_view_t *)calloc(1u, sizeof(mock_view_t));
     ASSERT(pre != NULL);
     rc = cfc_router_push_view(r, "/bad%ZZ", pre);
     ASSERT_EQ(CFC_ERR_PARSE, rc);
+
+    pre = (mock_view_t *)calloc(1u, sizeof(mock_view_t));
+    ASSERT(pre != NULL);
+    rc = cfc_router_push_view(r, NULL, pre);
+    ASSERT_EQ(CFC_ERR_INVAL, rc);
 
     /* Router destroy when unmount_fn and destroy_fn fail */
     rc = cfc_router_navigate(r, "/a");
@@ -2276,6 +2305,10 @@ TEST test_router_and_predictive_back_oom_and_fault_matrix(void) {
     rc = cfc_predictive_back_on_pointer_down(pb, 5.0f, 0.0f);
     ASSERT_EQ(CFC_ERR_SYNC, rc);
     rc = cfc_mock_mutex_fail_reset();
+    ASSERT_EQ(CFC_OK, rc);
+
+    /* Re-arm since failed pointer_down rolled back is_active = CFC_FALSE */
+    rc = cfc_predictive_back_on_pointer_down(pb, 5.0f, 0.0f);
     ASSERT_EQ(CFC_OK, rc);
 
     rc = cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_LOCK, 0);
@@ -2623,6 +2656,132 @@ TEST test_router_remaining_edge_branches(void) {
   PASS();
 }
 
+/**
+ * @brief Creates a router and predictive_back tracker with stack-local
+ * `cfc_allocator_t` descriptors to verify value-copied `custom_alloc`.
+ * @param out_r Output router handle.
+ * @param out_pb Output predictive-back handle.
+ * @return CFC_OK on success.
+ */
+static CFC_NO_DISCARD cfc_error_e create_with_ephemeral_stack_alloc(
+    cfc_router_t **out_r, cfc_predictive_back_t **out_pb) {
+  cfc_allocator_t stack_alloc;
+  cfc_router_options_t ropts;
+  cfc_error_e rc;
+
+  rc = cfc_allocator_get_default(&stack_alloc);
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  memset(&ropts, 0, sizeof(ropts));
+  ropts.alloc = &stack_alloc;
+  rc = cfc_router_create(NULL, &ropts, out_r);
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  rc = cfc_predictive_back_create(&stack_alloc, NULL, out_pb);
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  memset(&stack_alloc, 0, sizeof(stack_alloc));
+  return CFC_OK;
+}
+
+/** @brief Regression tests for custom_alloc value-copying, incomplete vtable
+ * rejection, percent_decode SIZE_MAX overflow, and popstate redirect sync. */
+TEST test_router_cleanup_and_rollback_regressions(void) {
+  cfc_error_e rc;
+  cfc_allocator_t def_alloc;
+  cfc_allocator_t bad_alloc;
+  cfc_router_options_t ropts;
+  cfc_router_t *r;
+  cfc_predictive_back_t *pb;
+  char *dec;
+  mock_bridge_log_t blog;
+  cfc_router_history_bridge_t bridge;
+  mock_guard_cfg_t redir_guard;
+  const char *cur_path;
+
+  /* 1. SIZE_MAX overflow in cfc_router_percent_decode */
+  dec = NULL;
+  rc = cfc_router_percent_decode(NULL, "x", (size_t)-1, CFC_FALSE, &dec);
+  ASSERT_EQ(CFC_ERR_OVERFLOW, rc);
+  ASSERT(dec == NULL);
+
+  /* 2. Incomplete custom allocator vtables rejected by create */
+  rc = cfc_allocator_get_default(&def_alloc);
+  ASSERT_EQ(CFC_OK, rc);
+
+  bad_alloc = def_alloc;
+  bad_alloc.malloc_fn = NULL;
+  memset(&ropts, 0, sizeof(ropts));
+  ropts.alloc = &bad_alloc;
+  rc = cfc_router_create(NULL, &ropts, &r);
+  ASSERT_EQ(CFC_ERR_INVAL, rc);
+  rc = cfc_predictive_back_create(&bad_alloc, NULL, &pb);
+  ASSERT_EQ(CFC_ERR_INVAL, rc);
+
+  bad_alloc = def_alloc;
+  bad_alloc.realloc_fn = NULL;
+  rc = cfc_router_create(NULL, &ropts, &r);
+  ASSERT_EQ(CFC_ERR_INVAL, rc);
+  rc = cfc_predictive_back_create(&bad_alloc, NULL, &pb);
+  ASSERT_EQ(CFC_ERR_INVAL, rc);
+
+  bad_alloc = def_alloc;
+  bad_alloc.free_fn = NULL;
+  rc = cfc_router_create(NULL, &ropts, &r);
+  ASSERT_EQ(CFC_ERR_INVAL, rc);
+  rc = cfc_predictive_back_create(&bad_alloc, NULL, &pb);
+  ASSERT_EQ(CFC_ERR_INVAL, rc);
+
+  /* 3. Ephemeral stack cfc_allocator_t survives scope exit */
+  r = NULL;
+  pb = NULL;
+  rc = create_with_ephemeral_stack_alloc(&r, &pb);
+  ASSERT_EQ(CFC_OK, rc);
+  rc = cfc_router_register(r, "/home", headless_null_factory, NULL);
+  ASSERT_EQ(CFC_OK, rc);
+  rc = cfc_router_register(r, "/secret", headless_null_factory, NULL);
+  ASSERT_EQ(CFC_OK, rc);
+  rc = cfc_router_register(r, "/login", headless_null_factory, NULL);
+  ASSERT_EQ(CFC_OK, rc);
+  rc = cfc_router_navigate(r, "/home");
+  ASSERT_EQ(CFC_OK, rc);
+
+  /* 4. Popstate hitting a redirect guard emits replace_state_fn */
+  memset(&blog, 0, sizeof(blog));
+  memset(&bridge, 0, sizeof(bridge));
+  bridge.bridge_ctx = &blog;
+  bridge.push_state_fn = mock_bridge_push;
+  bridge.replace_state_fn = mock_bridge_replace;
+  rc = cfc_router_set_history_bridge(r, &bridge);
+  ASSERT_EQ(CFC_OK, rc);
+
+  memset(&redir_guard, 0, sizeof(redir_guard));
+  redir_guard.match_to = "/secret";
+  redir_guard.action = CFC_GUARD_REDIRECT;
+  redir_guard.redirect_to = "/login";
+  rc = cfc_router_add_can_activate_guard(r, mock_guard_cb, &redir_guard);
+  ASSERT_EQ(CFC_OK, rc);
+
+  rc = cfc_router_on_platform_popstate(r, "/secret");
+  ASSERT_EQ(CFC_OK, rc);
+  ASSERT_EQ(1, blog.replace_count);
+  ASSERT_STR_EQ("/login", blog.last_uri);
+  rc = cfc_router_get_current_path(r, &cur_path);
+  ASSERT_EQ(CFC_OK, rc);
+  ASSERT_STR_EQ("/login", cur_path);
+
+  rc = cfc_predictive_back_destroy(&pb);
+  ASSERT_EQ(CFC_OK, rc);
+  rc = cfc_router_destroy(&r);
+  ASSERT_EQ(CFC_OK, rc);
+  rc = cfc_signal_graph_shutdown_default();
+  ASSERT_EQ(CFC_OK, rc);
+  PASS();
+}
+
 /** @brief Phase 4 router and predictive back test suite. */
 SUITE(router_suite) {
   RUN_TEST(test_uri_normalization_percent_decode_and_matching);
@@ -2631,6 +2790,7 @@ SUITE(router_suite) {
   RUN_TEST(test_predictive_back_gestures_rtl_signals_and_router);
   RUN_TEST(test_router_and_predictive_back_oom_and_fault_matrix);
   RUN_TEST(test_router_remaining_edge_branches);
+  RUN_TEST(test_router_cleanup_and_rollback_regressions);
 }
 #endif
 

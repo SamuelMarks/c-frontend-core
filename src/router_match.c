@@ -97,7 +97,11 @@ CFC_NO_DISCARD cfc_error_e cfc_router_percent_decode(
     return CFC_ERR_INVAL;
   }
   *out_decoded = NULL;
+  if (input_len == (size_t)-1) {
+    return CFC_ERR_OVERFLOW;
+  }
 
+  buf = NULL;
   rc = cfc_alloc_malloc(alloc, input_len + 1, (void **)&buf);
   if (rc != CFC_OK) {
     return rc;
@@ -111,19 +115,21 @@ CFC_NO_DISCARD cfc_error_e cfc_router_percent_decode(
       unsigned char lo;
       unsigned char val;
       if (i + 2 >= input_len) {
-        return cfc_router_free_acc_destroy(alloc, (void **)&buf, CFC_ERR_PARSE);
+        rc = CFC_ERR_PARSE;
+        goto cleanup;
       }
       rc = cfc_hex_nibble(input[i + 1], &hi);
       if (rc != CFC_OK) {
-        return cfc_router_free_acc_destroy(alloc, (void **)&buf, rc);
+        goto cleanup;
       }
       rc = cfc_hex_nibble(input[i + 2], &lo);
       if (rc != CFC_OK) {
-        return cfc_router_free_acc_destroy(alloc, (void **)&buf, rc);
+        goto cleanup;
       }
       val = (unsigned char)((hi << 4) | lo);
       if (val == 0) {
-        return cfc_router_free_acc_destroy(alloc, (void **)&buf, CFC_ERR_PARSE);
+        rc = CFC_ERR_PARSE;
+        goto cleanup;
       }
       buf[w++] = (char)val;
       i += 3;
@@ -139,6 +145,9 @@ CFC_NO_DISCARD cfc_error_e cfc_router_percent_decode(
   buf[w] = '\0';
   *out_decoded = buf;
   return CFC_OK;
+
+cleanup:
+  return cfc_router_free_acc_destroy(alloc, (void **)&buf, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e
@@ -300,19 +309,23 @@ cfc_router_normalize_uri(const cfc_allocator_t *alloc, const char *uri_or_path,
   }
   return CFC_OK;
 
-cleanup:;
-  clean_rc = cfc_router_free_acc_destroy(alloc, (void **)&query_buf, rc);
-  clean_rc = cfc_router_free_acc_destroy(alloc, (void **)&path_buf, clean_rc);
-  return clean_rc;
+cleanup:
+  clean_rc = cfc_router_free_acc_destroy(alloc, (void **)&frag_buf, rc);
+  clean_rc = cfc_router_free_acc_destroy(alloc, (void **)&query_buf, clean_rc);
+  return cfc_router_free_acc_destroy(alloc, (void **)&path_buf, clean_rc);
 }
 
 /**
- * @brief Appends a key/value pair into a dynamic `cfc_route_kv_t` array.
- * @param alloc Optional allocator pointer.
- * @param arr_ptr Pointer to `cfc_route_kv_t *` array.
- * @param count_ptr Pointer to element count.
- * @param key Owned heap string transferred on success (freed on failure).
- * @param val Owned heap string transferred on success (freed on failure).
+ * @brief Appends a newly allocated key/value pair into a dynamic KV array.
+ *
+ * On failure, ownership of `key` and `val` remains with the caller so its
+ * `cleanup:` block can release them without double-freeing.
+ *
+ * @param alloc Optional custom allocator.
+ * @param arr_ptr Address of array pointer.
+ * @param count_ptr Address of element count.
+ * @param key Heap-allocated key string.
+ * @param val Heap-allocated value string.
  * @return CFC_OK on success, or CFC_ERR_NOMEM on allocation failure.
  */
 static CFC_NO_DISCARD cfc_error_e
@@ -326,9 +339,7 @@ cfc_route_kv_append(const cfc_allocator_t *alloc, cfc_route_kv_t **arr_ptr,
   rc = cfc_alloc_realloc(alloc, *arr_ptr, next_count * sizeof(cfc_route_kv_t),
                          (void **)&next_arr);
   if (rc != CFC_OK) {
-    return cfc_router_free_acc_destroy(
-        alloc, (void **)&val,
-        cfc_router_free_acc_destroy(alloc, (void **)&key, rc));
+    return rc;
   }
 
   next_arr[*count_ptr].key = key;
@@ -363,35 +374,40 @@ static CFC_NO_DISCARD cfc_error_e cfc_route_request_add_param(
 
   rc = cfc_strndup(req->alloc, key_slice, key_len, &key_copy);
   if (rc != CFC_OK) {
-    return rc;
+    goto cleanup;
   }
 
   rc = cfc_router_percent_decode(req->alloc, raw_val_slice, raw_val_len,
                                  CFC_FALSE, &val_decoded);
   if (rc != CFC_OK) {
-    return cfc_router_free_acc_destroy(req->alloc, (void **)&key_copy, rc);
+    goto cleanup;
   }
 
   rc = cfc_alloc_realloc(req->alloc, (void *)req->param_values,
                          (req->param_count + 1) * sizeof(const char *),
                          (void **)&next_vals);
   if (rc != CFC_OK) {
-    return cfc_router_free_acc_destroy(
-        req->alloc, (void **)&val_decoded,
-        cfc_router_free_acc_destroy(req->alloc, (void **)&key_copy, rc));
+    goto cleanup;
   }
   req->param_values = next_vals;
 
+  /* Ownership of key_copy and val_decoded transfers on CFC_OK */
   rc = cfc_route_kv_append(req->alloc, &req->params, &req->param_count,
                            key_copy, val_decoded);
   if (rc != CFC_OK) {
-    return rc;
+    goto cleanup;
   }
+  key_copy = NULL;
+  val_decoded = NULL;
 
   for (i = 0; i < req->param_count; ++i) {
     req->param_values[i] = req->params[i].val;
   }
   return CFC_OK;
+
+cleanup:
+  rc = cfc_router_free_acc_destroy(req->alloc, (void **)&val_decoded, rc);
+  return cfc_router_free_acc_destroy(req->alloc, (void **)&key_copy, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e
@@ -429,20 +445,22 @@ cfc_route_request_cleanup_free(cfc_route_request_t *req) {
 CFC_NO_DISCARD cfc_error_e cfc_router_parse_query(cfc_route_request_t *req,
                                                   const char *raw_query) {
   const char *p;
+  char *key_dec;
+  char *val_dec;
   cfc_error_e rc;
 
   if (raw_query[0] == '\0') {
     return CFC_OK;
   }
 
+  key_dec = NULL;
+  val_dec = NULL;
   p = raw_query;
   while (*p != '\0') {
     const char *amp;
     const char *item_end;
     const char *eq;
     size_t item_len;
-    char *key_dec;
-    char *val_dec;
 
     while (*p == '&') {
       p++;
@@ -456,43 +474,47 @@ CFC_NO_DISCARD cfc_error_e cfc_router_parse_query(cfc_route_request_t *req,
     item_len = (size_t)(item_end - p);
 
     eq = memchr(p, '=', item_len);
-    key_dec = NULL;
-    val_dec = NULL;
 
     if (eq != NULL) {
       rc = cfc_router_percent_decode(req->alloc, p, (size_t)(eq - p), CFC_TRUE,
                                      &key_dec);
       if (rc != CFC_OK) {
-        return rc;
+        goto cleanup;
       }
       rc = cfc_router_percent_decode(req->alloc, eq + 1,
                                      (size_t)(item_end - (eq + 1)), CFC_TRUE,
                                      &val_dec);
       if (rc != CFC_OK) {
-        return cfc_router_free_acc_destroy(req->alloc, (void **)&key_dec, rc);
+        goto cleanup;
       }
     } else {
       rc = cfc_router_percent_decode(req->alloc, p, item_len, CFC_TRUE,
                                      &key_dec);
       if (rc != CFC_OK) {
-        return rc;
+        goto cleanup;
       }
       rc = cfc_strdup(req->alloc, "", &val_dec);
       if (rc != CFC_OK) {
-        return cfc_router_free_acc_destroy(req->alloc, (void **)&key_dec, rc);
+        goto cleanup;
       }
     }
 
     rc = cfc_route_kv_append(req->alloc, &req->queries, &req->query_count,
                              key_dec, val_dec);
     if (rc != CFC_OK) {
-      return rc;
+      goto cleanup;
     }
+    key_dec = NULL;
+    val_dec = NULL;
 
     p = item_end;
   }
 
   return CFC_OK;
+
+cleanup:
+  rc = cfc_router_free_acc_destroy(req->alloc, (void **)&val_dec, rc);
+  return cfc_router_free_acc_destroy(req->alloc, (void **)&key_dec, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_router_match_pattern(

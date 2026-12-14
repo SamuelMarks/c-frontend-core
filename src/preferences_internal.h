@@ -145,6 +145,17 @@ CFC_NO_DISCARD cfc_error_e cfc_pref_free_acc_destroy(
     const cfc_allocator_t *alloc, void **ptr, cfc_error_e prev_err);
 
 /**
+ * @brief Zero-scrubs `*str_ptr` (when non-NULL), frees it via `alloc`, clears
+ * `*str_ptr = NULL`, and preserves `prev_err`.
+ * @param alloc Optional custom allocator.
+ * @param str_ptr Non-NULL address of heap string pointer.
+ * @param prev_err Previously accumulated error code.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+CFC_NO_DISCARD cfc_error_e cfc_pref_scrub_free_str_destroy(
+    const cfc_allocator_t *alloc, char **str_ptr, cfc_error_e prev_err);
+
+/**
  * @brief Inserts or updates a string/secret entry (`CFC_PREF_VAL_STRING` or
  * `CFC_PREF_VAL_SECRET`), notifies observers, and auto-flushes if configured.
  * @param prefs Non-NULL preferences handle.

@@ -177,11 +177,38 @@ static CFC_NO_DISCARD cfc_error_e cfc_arena_adapter_free_cb(void *ctx,
   return (cfc_error_e)((int)CFC_OK + ((ctx == ptr) * 0));
 }
 
+/**
+ * @brief Preserves the earliest non-OK `cfc_error_e` encountered during arena
+ * cleanup.
+ * @param next_err Newly observed cleanup error code.
+ * @param prev_err Previously accumulated error code.
+ * @return `prev_err` if non-OK, otherwise `next_err`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_arena_err_acc_destroy(cfc_error_e next_err, cfc_error_e prev_err) {
+  return (prev_err != CFC_OK) ? prev_err : next_err;
+}
+
+/**
+ * @brief Frees `*ptr_ref` via `backing` (if non-NULL), clears `*ptr_ref =
+ * NULL`, and preserves `prev_err`.
+ * @param backing Optional backing allocator (NULL uses default allocator).
+ * @param ptr_ref Non-NULL address of pointer to release.
+ * @param prev_err Previously accumulated error code.
+ * @return `prev_err` if non-OK, otherwise result of `cfc_alloc_free_ptr`.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_arena_free_acc_destroy(
+    const cfc_allocator_t *backing, void **ptr_ref, cfc_error_e prev_err) {
+  void *raw;
+  raw = *ptr_ref;
+  *ptr_ref = NULL;
+  return cfc_arena_err_acc_destroy(cfc_alloc_free_ptr(backing, raw), prev_err);
+}
+
 CFC_NO_DISCARD cfc_error_e cfc_arena_create(const cfc_allocator_t *backing,
                                             size_t block_size,
                                             cfc_arena_t **out_arena) {
   cfc_error_e rc;
-  cfc_error_e clean_rc;
   void *raw_arena;
   void *raw_blocks;
   void *first_buf;
@@ -203,33 +230,25 @@ CFC_NO_DISCARD cfc_error_e cfc_arena_create(const cfc_allocator_t *backing,
   eff_block_size =
       (block_size == 0) ? CFC_ARENA_DEFAULT_BLOCK_SIZE : block_size;
 
+  raw_arena = NULL;
+  raw_blocks = NULL;
+  first_buf = NULL;
+
   rc = cfc_alloc_malloc(backing, sizeof(cfc_arena_t), &raw_arena);
   if (rc != CFC_OK) {
-    return rc;
+    goto cleanup;
   }
 
   rc = cfc_alloc_malloc(backing,
                         CFC_ARENA_INITIAL_BLOCK_CAP * sizeof(cfc_arena_block_t),
                         &raw_blocks);
   if (rc != CFC_OK) {
-    clean_rc = cfc_alloc_free_ptr(backing, raw_arena);
-    if (clean_rc != CFC_OK) {
-      return clean_rc;
-    }
-    return rc;
+    goto cleanup;
   }
 
   rc = cfc_alloc_malloc(backing, eff_block_size, &first_buf);
   if (rc != CFC_OK) {
-    clean_rc = cfc_alloc_free_ptr(backing, raw_blocks);
-    if (clean_rc != CFC_OK) {
-      return clean_rc;
-    }
-    clean_rc = cfc_alloc_free_ptr(backing, raw_arena);
-    if (clean_rc != CFC_OK) {
-      return clean_rc;
-    }
-    return rc;
+    goto cleanup;
   }
 
   arena = (cfc_arena_t *)raw_arena;
@@ -251,6 +270,11 @@ CFC_NO_DISCARD cfc_error_e cfc_arena_create(const cfc_allocator_t *backing,
 
   *out_arena = arena;
   return CFC_OK;
+
+cleanup:
+  rc = cfc_arena_free_acc_destroy(backing, &first_buf, rc);
+  rc = cfc_arena_free_acc_destroy(backing, &raw_blocks, rc);
+  return cfc_arena_free_acc_destroy(backing, &raw_arena, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_arena_alloc(cfc_arena_t *arena, size_t size,
@@ -395,6 +419,7 @@ CFC_NO_DISCARD cfc_error_e cfc_arena_destroy(cfc_arena_t **arena) {
   const cfc_allocator_t *backing_ptr;
   void *blk_data;
   void *blk_arr;
+  void *raw_inst;
   size_t i;
 
   if (arena == NULL) {
@@ -404,39 +429,26 @@ CFC_NO_DISCARD cfc_error_e cfc_arena_destroy(cfc_arena_t **arena) {
   if (inst == NULL) {
     return CFC_OK;
   }
+  *arena = NULL;
 
   has_backing = inst->has_custom_backing;
   backing_copy = inst->custom_backing;
   backing_ptr = has_backing ? &backing_copy : NULL;
 
+  rc = CFC_OK;
   for (i = 0; i < inst->block_count; ++i) {
-    if (inst->blocks[i].data != NULL) {
-      blk_data = inst->blocks[i].data;
-      inst->blocks[i].data = NULL;
-      rc = cfc_alloc_free_ptr(backing_ptr, blk_data);
-      if (rc != CFC_OK) {
-        return rc;
-      }
-    }
+    blk_data = inst->blocks[i].data;
+    inst->blocks[i].data = NULL;
+    rc = cfc_arena_free_acc_destroy(backing_ptr, &blk_data, rc);
   }
 
   inst->block_count = 0;
-  if (inst->blocks != NULL) {
-    blk_arr = inst->blocks;
-    inst->blocks = NULL;
-    rc = cfc_alloc_free_ptr(backing_ptr, blk_arr);
-    if (rc != CFC_OK) {
-      return rc;
-    }
-  }
+  blk_arr = inst->blocks;
+  inst->blocks = NULL;
+  rc = cfc_arena_free_acc_destroy(backing_ptr, &blk_arr, rc);
 
-  rc = cfc_alloc_free_ptr(backing_ptr, inst);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-
-  *arena = NULL;
-  return CFC_OK;
+  raw_inst = inst;
+  return cfc_arena_free_acc_destroy(backing_ptr, &raw_inst, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_arena_as_allocator(cfc_arena_t *arena,

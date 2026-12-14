@@ -340,22 +340,27 @@ cfc_fg_refresh_status(cfc_form_group_t *group) {
   group->status = next_st;
 
 #ifndef CFC_NO_SIGNALS
-  rc = cfc_form_err_acc_destroy(
-      cfc_signal_int32_set(group->status_signal, (int32_t)next_st), rc);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  rc = cfc_signal_bool_set(group->is_valid_signal,
-                           (next_st == CFC_FORM_VALID) ? CFC_TRUE : CFC_FALSE);
-  if (rc != CFC_OK) {
-    return rc;
-  }
+  rc = cfc_form_sig_i32_acc_destroy(group->status_signal, (int32_t)next_st, rc);
+  rc = cfc_form_sig_bool_acc_destroy(
+      group->is_valid_signal,
+      (next_st == CFC_FORM_VALID) ? CFC_TRUE : CFC_FALSE, rc);
 #endif
 
   if (group->parent_cb != NULL && prev_st != next_st) {
     return cfc_form_err_acc_destroy(group->parent_cb(group->parent_ctx), rc);
   }
   return rc;
+}
+
+/**
+ * @brief Invokes `cfc_fg_refresh_status` while preserving `prev_err`.
+ * @param group Non-NULL form group handle.
+ * @param prev_err Previously accumulated error.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_fg_refresh_acc_destroy(cfc_form_group_t *group, cfc_error_e prev_err) {
+  return cfc_form_err_acc_destroy(cfc_fg_refresh_status(group), prev_err);
 }
 
 /**
@@ -431,7 +436,7 @@ cfc_error_e cfc_form_group_create(const cfc_form_container_config_t *config,
   rc = cfc_signal_create_in_graph(graph, sval, CFC_SIGNAL_TYPE_INT32, &sopts,
                                   &group->status_signal);
   if (rc != CFC_OK) {
-    return cfc_fg_create_rollback_destroy(&group, rc);
+    goto cleanup;
   }
 
   memset(&sval, 0, sizeof(sval));
@@ -439,12 +444,17 @@ cfc_error_e cfc_form_group_create(const cfc_form_container_config_t *config,
   rc = cfc_signal_create_in_graph(graph, sval, CFC_SIGNAL_TYPE_BOOL, &sopts,
                                   &group->is_valid_signal);
   if (rc != CFC_OK) {
-    return cfc_fg_create_rollback_destroy(&group, rc);
+    goto cleanup;
   }
 #endif
 
   *out_group = group;
   return CFC_OK;
+
+#ifndef CFC_NO_SIGNALS
+cleanup:
+  return cfc_fg_create_rollback_destroy(&group, rc);
+#endif
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_form_group_destroy(cfc_form_group_t **group) {
@@ -540,18 +550,19 @@ CFC_NO_DISCARD cfc_error_e cfc_form_group_add_node(cfc_form_group_t *group,
   group->entries[group->count].node = node;
   group->count += 1u;
   rc = cfc_fn_bind_parent_destroy(node, cfc_fg_on_child_change_cb, group);
-  rc = cfc_form_err_acc_destroy(cfc_fg_refresh_status(group), rc);
+  rc = cfc_fg_refresh_acc_destroy(group, rc);
   if (rc != CFC_OK) {
-    cfc_error_e clean_rc;
-    group->count -= 1u;
-    raw = (void *)dup_name;
-    clean_rc = cfc_form_free_acc_destroy(
-        group->alloc, &raw,
-        cfc_form_err_acc_destroy(cfc_fn_bind_parent_destroy(node, NULL, NULL),
-                                 rc));
-    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+    goto cleanup;
   }
   return CFC_OK;
+
+cleanup:
+  group->count -= 1u;
+  raw = (void *)dup_name;
+  rc = cfc_form_err_acc_destroy(cfc_fn_bind_parent_destroy(node, NULL, NULL),
+                                rc);
+  rc = cfc_fg_refresh_acc_destroy(group, rc);
+  return cfc_form_free_acc_destroy(group->alloc, &raw, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_form_group_add_control(
@@ -587,7 +598,7 @@ CFC_NO_DISCARD cfc_error_e cfc_form_group_remove(cfc_form_group_t *group,
       group->count -= 1u;
       rc = cfc_fn_release_child_destroy(&removed, group->owns_children, CFC_OK);
       rc = cfc_form_free_acc_destroy(group->alloc, &name_raw, rc);
-      return cfc_form_err_acc_destroy(cfc_fg_refresh_status(group), rc);
+      return cfc_fg_refresh_acc_destroy(group, rc);
     }
   }
   return CFC_ERR_NOT_FOUND;
@@ -777,8 +788,8 @@ CFC_NO_DISCARD cfc_error_e cfc_form_group_validate_orm_meta(
   cfc_bool_e is_non_ctrl;
   cfc_bool_e col_ok;
   cfc_bool_e all_ok;
+  cfc_bool_e orm_ok;
   const char *msg;
-  c_orm_error_t orm_rc;
   cfc_error_e rc;
 
   if (out_valid != NULL) {
@@ -808,8 +819,8 @@ CFC_NO_DISCARD cfc_error_e cfc_form_group_validate_orm_meta(
     is_non_ctrl = CFC_FALSE;
     rc = cfc_fg_find_ctrl_opt_destroy(group, col->name, &ctrl, &is_non_ctrl);
     if (is_non_ctrl == CFC_TRUE) {
-      return cfc_form_free_acc_destroy(
-          group->alloc, &buf, cfc_form_err_acc_destroy(CFC_ERR_INVAL, rc));
+      rc = CFC_ERR_INVAL;
+      goto cleanup;
     }
     if (ctrl == NULL) {
       if (!col->is_nullable && !col->is_pk) {
@@ -824,15 +835,17 @@ CFC_NO_DISCARD cfc_error_e cfc_form_group_validate_orm_meta(
                                            &col_ok, &msg);
     if (col_ok == CFC_FALSE) {
       all_ok = CFC_FALSE;
-      rc = cfc_form_err_acc_destroy(cfc_form_control_set_error(ctrl, msg), rc);
+      rc = cfc_form_control_set_error(ctrl, msg);
       if (rc != CFC_OK) {
-        return cfc_form_free_acc_destroy(group->alloc, &buf, rc);
+        goto cleanup;
       }
     }
   }
 
-  orm_rc = c_orm_validate(meta, buf);
-  if (orm_rc != C_ORM_OK) {
+  orm_ok = CFC_FALSE;
+  rc = cfc_form_err_acc_destroy(
+      cfc_form_orm_check_valid_destroy(meta, buf, &orm_ok), rc);
+  if (orm_ok == CFC_FALSE) {
     for (i = 0u; i < meta->num_relations; ++i) {
       if (meta->relations[i].type == C_ORM_RELATION_BELONGS_TO) {
         ctrl = NULL;
@@ -840,24 +853,23 @@ CFC_NO_DISCARD cfc_error_e cfc_form_group_validate_orm_meta(
         rc = cfc_fg_find_ctrl_opt_destroy(group, meta->relations[i].foreign_key,
                                           &ctrl, &is_non_ctrl);
         if (ctrl != NULL) {
-          rc = cfc_form_err_acc_destroy(
-              cfc_form_control_set_error(ctrl, "Required foreign key missing"),
-              rc);
+          rc = cfc_form_control_set_error(ctrl, "Required foreign key missing");
           if (rc != CFC_OK) {
-            return cfc_form_free_acc_destroy(group->alloc, &buf, rc);
+            goto cleanup;
           }
         }
       }
     }
     *out_valid = CFC_FALSE;
-    return cfc_form_free_acc_destroy(
-        group->alloc, &buf, (cfc_error_e)((int)CFC_OK + ((int)orm_rc * 0)));
+    goto cleanup;
   }
 
   *out_valid = (all_ok == CFC_TRUE && group->status == CFC_FORM_VALID)
                    ? CFC_TRUE
                    : CFC_FALSE;
-  return cfc_form_free_acc_destroy(group->alloc, &buf, CFC_OK);
+
+cleanup:
+  return cfc_form_free_acc_destroy(group->alloc, &buf, rc);
 }
 #endif
 
@@ -905,17 +917,24 @@ cfc_fa_refresh_status(cfc_form_array_t *array) {
   array->status = next_st;
 
 #ifndef CFC_NO_SIGNALS
-  rc = cfc_form_err_acc_destroy(
-      cfc_signal_int32_set(array->status_signal, (int32_t)next_st), rc);
-  if (rc != CFC_OK) {
-    return rc;
-  }
+  rc = cfc_form_sig_i32_acc_destroy(array->status_signal, (int32_t)next_st, rc);
 #endif
 
   if (array->parent_cb != NULL && prev_st != next_st) {
     return cfc_form_err_acc_destroy(array->parent_cb(array->parent_ctx), rc);
   }
   return rc;
+}
+
+/**
+ * @brief Invokes `cfc_fa_refresh_status` while preserving `prev_err`.
+ * @param array Non-NULL form array handle.
+ * @param prev_err Previously accumulated error.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_fa_refresh_acc_destroy(cfc_form_array_t *array, cfc_error_e prev_err) {
+  return cfc_form_err_acc_destroy(cfc_fa_refresh_status(array), prev_err);
 }
 
 /**
@@ -1079,18 +1098,20 @@ CFC_NO_DISCARD cfc_error_e cfc_form_array_insert_at(cfc_form_array_t *array,
   array->count += 1u;
 
   rc = cfc_fn_bind_parent_destroy(node, cfc_fa_on_child_change_cb, array);
-  rc = cfc_form_err_acc_destroy(cfc_fa_refresh_status(array), rc);
+  rc = cfc_fa_refresh_acc_destroy(array, rc);
   if (rc != CFC_OK) {
-    cfc_error_e clean_rc;
-    for (k = index; k + 1u < array->count; ++k) {
-      array->items[k] = array->items[k + 1u];
-    }
-    array->count -= 1u;
-    clean_rc = cfc_form_err_acc_destroy(
-        cfc_fn_bind_parent_destroy(node, NULL, NULL), rc);
-    return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+    goto cleanup;
   }
   return CFC_OK;
+
+cleanup:
+  for (k = index; k + 1u < array->count; ++k) {
+    array->items[k] = array->items[k + 1u];
+  }
+  array->count -= 1u;
+  rc = cfc_form_err_acc_destroy(cfc_fn_bind_parent_destroy(node, NULL, NULL),
+                                rc);
+  return cfc_fa_refresh_acc_destroy(array, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_form_array_push(cfc_form_array_t *array,

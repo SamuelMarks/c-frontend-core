@@ -28,6 +28,16 @@
 
 #ifdef CFC_NO_SIGNALS
 
+static int g_nosig_dtor_calls = 0;
+
+static CFC_NO_DISCARD cfc_error_e nosig_dtor_cb(cfc_signal_payload_u val) {
+  if (val.ptr_val != NULL) {
+    g_nosig_dtor_calls += 1;
+    free(val.ptr_val);
+  }
+  return CFC_OK;
+}
+
 static CFC_NO_DISCARD cfc_error_e nosig_fetch_cb(cfc_data_source_t *ds,
                                                  uint32_t offset,
                                                  uint32_t limit,
@@ -40,9 +50,12 @@ static CFC_NO_DISCARD cfc_error_e nosig_fetch_cb(cfc_data_source_t *ds,
 }
 
 TEST test_data_source_without_signals(void) {
+  cfc_data_source_config_t cfg;
   cfc_data_source_t *ds;
   cfc_data_source_state_t st;
   cfc_signal_t *sig;
+  int *box1;
+  int *box2;
   int calls;
 
   ds = NULL;
@@ -65,6 +78,25 @@ TEST test_data_source_without_signals(void) {
   ASSERT_EQ(CFC_ERR_UNSUPPORTED, cfc_data_source_bind_data_signal(ds, NULL));
 
   ASSERT_EQ(CFC_OK, cfc_data_source_destroy(&ds));
+
+  /* Verify data_destructor_fn releases owned payloads in CFC_NO_SIGNALS mode */
+  g_nosig_dtor_calls = 0;
+  memset(&cfg, 0, sizeof(cfg));
+  cfg.data_destructor_fn = nosig_dtor_cb;
+  ASSERT_EQ(CFC_OK, cfc_data_source_create(&cfg, &ds));
+  box1 = (int *)malloc(sizeof(int));
+  box2 = (int *)malloc(sizeof(int));
+  ASSERT(box1 != NULL && box2 != NULL);
+  *box1 = 1;
+  *box2 = 2;
+  ASSERT_EQ(CFC_OK, cfc_data_source_notify_loaded(ds, box1, 1u, 2u));
+  ASSERT_EQ(0, g_nosig_dtor_calls);
+  ASSERT_EQ(CFC_OK, cfc_data_source_notify_loaded(ds, box1, 1u, 2u));
+  ASSERT_EQ(0, g_nosig_dtor_calls);
+  ASSERT_EQ(CFC_OK, cfc_data_source_notify_loaded(ds, box2, 1u, 2u));
+  ASSERT_EQ(1, g_nosig_dtor_calls);
+  ASSERT_EQ(CFC_OK, cfc_data_source_destroy(&ds));
+  ASSERT_EQ(2, g_nosig_dtor_calls);
   PASS();
 }
 
@@ -456,9 +488,37 @@ TEST test_abstract_data_source_lifecycle_signals_and_errors(void) {
   ASSERT_EQ(CFC_ERR_SYNC, cfc_data_source_notify_loaded(ds, NULL, 0u, 0u));
   ASSERT_EQ(CFC_OK, cfc_effect_destroy(&beff));
 
-  /* Unbind external signals with NULL */
+  /* Unbind external signals with NULL, and test bind_state/bind_data errors */
   ASSERT_EQ(CFC_OK, cfc_data_source_bind_state_signal(ds, NULL));
   ASSERT_EQ(CFC_OK, cfc_data_source_bind_data_signal(ds, NULL));
+
+  memset(&bprobe, 0, sizeof(bprobe));
+  bprobe.sig = ext_state_sig;
+  bprobe.fail_on_run = 2;
+  beff = NULL;
+  ASSERT_EQ(CFC_OK, cfc_effect_create(ds_probe_effect_cb, NULL, &bprobe, NULL,
+                                      NULL, &beff));
+  ASSERT_EQ(CFC_ERR_SYNC, cfc_data_source_bind_state_signal(ds, ext_state_sig));
+  ASSERT_EQ(CFC_OK, cfc_effect_destroy(&beff));
+
+  memset(&bprobe, 0, sizeof(bprobe));
+  bprobe.sig = ext_data_sig;
+  bprobe.fail_on_run = 2;
+  ASSERT_EQ(CFC_OK, cfc_effect_create(ds_probe_effect_cb, NULL, &bprobe, NULL,
+                                      NULL, &beff));
+  ASSERT_EQ(CFC_ERR_SYNC, cfc_data_source_bind_data_signal(ds, ext_data_sig));
+  ASSERT_EQ(CFC_OK, cfc_effect_destroy(&beff));
+
+#if defined(CFC_TESTING) && !defined(CFC_SINGLE_THREADED)
+  ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_LOCK, 0));
+  ASSERT_EQ(CFC_ERR_SYNC, cfc_data_source_bind_data_signal(ds, ext_data_sig));
+  ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_reset());
+
+  /* Pre-adoption lock failure on notify_loaded preserves loaded_items */
+  ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_LOCK, 0));
+  ASSERT_EQ(CFC_ERR_SYNC, cfc_data_source_notify_loaded(ds, NULL, 99u, 99u));
+  ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_reset());
+#endif
 
   sprobe.fail_on_run = sprobe.runs + 1;
   ASSERT_EQ(CFC_ERR_SYNC, cfc_data_source_notify_error(ds, CFC_ERR_IO));
@@ -501,7 +561,26 @@ TEST test_abstract_data_source_lifecycle_signals_and_errors(void) {
   ASSERT_EQ(1, g_page_box_dtor_calls);
   ASSERT_EQ(CFC_OK, cfc_data_source_notify_loaded(ds, NULL, 0u, 0u));
   ASSERT_EQ(1, g_page_box_dtor_calls);
+#if defined(CFC_TESTING) && !defined(CFC_SINGLE_THREADED)
+  /* Pre-adoption mutex LOCK failure releases owned page_data without leak */
+  same_ptr = (int *)malloc(sizeof(int));
+  ASSERT(same_ptr != NULL);
+  *same_ptr = 11;
+  ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_LOCK, 0));
+  ASSERT_EQ(CFC_ERR_SYNC, cfc_data_source_notify_loaded(ds, same_ptr, 1u, 1u));
+  ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_reset());
+  ASSERT_EQ(2, g_page_box_dtor_calls);
+#endif
   ASSERT_EQ(CFC_OK, cfc_data_source_destroy(&ds));
+
+#if defined(CFC_TESTING) && !defined(CFC_SINGLE_THREADED)
+  /* Pre-adoption mutex LOCK failure without data_destructor_fn */
+  ASSERT_EQ(CFC_OK, cfc_data_source_create(NULL, &ds));
+  ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_LOCK, 0));
+  ASSERT_EQ(CFC_ERR_SYNC, cfc_data_source_notify_loaded(ds, NULL, 0u, 0u));
+  ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_reset());
+  ASSERT_EQ(CFC_OK, cfc_data_source_destroy(&ds));
+#endif
 
 #ifdef CFC_TESTING
   /* 7. OOM countdown sweeps over cfc_data_source_create, set_sorts, set_filters
@@ -939,6 +1018,33 @@ TEST test_room_paging_sorting_filtering_sqli_and_invalidation(void) {
   ASSERT_EQ(CFC_ERR_INVAL, cfc_data_source_set_filters(ds, filters, 1u));
   ASSERT_EQ(CFC_OK, cfc_room_paging_destroy(&paging));
   ASSERT_EQ(CFC_OK, cfc_room_dao_destroy(&dao));
+
+  /* 7. Multiple paging bridges on one DAO + destroying DAO before paging */
+  {
+    cfc_data_source_t *ds1;
+    cfc_data_source_t *ds2;
+    cfc_room_paging_t *p1;
+    cfc_room_paging_t *p2;
+
+    ASSERT_EQ(CFC_OK, cfc_room_db_open_sqlite(":memory:", &db));
+    ASSERT_EQ(CFC_OK, cfc_room_db_execute(db, k_products_ddl));
+    ASSERT_EQ(CFC_OK, cfc_room_dao_create(db, &g_prod_meta, &dao));
+    ASSERT_EQ(CFC_OK, seed_products(dao));
+
+    ds1 = NULL;
+    ds2 = NULL;
+    p1 = NULL;
+    p2 = NULL;
+    ASSERT_EQ(CFC_OK, cfc_room_paging_create(dao, 2u, &ds1, &p1));
+    ASSERT_EQ(CFC_OK, cfc_room_paging_create(dao, 3u, &ds2, &p2));
+    /* Destroy non-head p1 first while p2 stays active */
+    ASSERT_EQ(CFC_OK, cfc_room_paging_destroy(&p1));
+    /* Destroy DAO BEFORE p2 -> p2 detaches cleanly without UAF! */
+    ASSERT_EQ(CFC_OK, cfc_room_dao_destroy(&dao));
+    ASSERT_EQ(CFC_ERR_INVAL, cfc_room_paging_reload(p2));
+    ASSERT_EQ(CFC_OK, cfc_room_paging_destroy(&p2));
+    ASSERT_EQ(CFC_OK, cfc_room_db_close(&db));
+  }
   PASS();
 }
 
@@ -1079,10 +1185,13 @@ static c_orm_error_t rp_proxy_is_null(c_orm_query_t *q, int idx, int *out) {
 static c_orm_error_t rp_proxy_finalize(c_orm_query_t *q) {
   c_orm_error_t real_rc;
   real_rc = g_rp_orig_vt->finalize(q);
+  if (real_rc != C_ORM_OK) {
+    return real_rc;
+  }
   if (rp_proxy_hit() != 0) {
     return C_ORM_ERROR_SQL;
   }
-  return real_rc;
+  return C_ORM_OK;
 }
 
 static CFC_NO_DISCARD cfc_error_e run_paging_workload(cfc_room_dao_t *dao) {
@@ -1296,8 +1405,102 @@ TEST test_room_paging_oom_and_driver_fault_sweeps(void) {
 #endif /* CFC_TESTING */
 #endif /* !CFC_NO_ROOM */
 
+static CFC_NO_DISCARD cfc_error_e
+reentrant_sort_cb(cfc_data_source_t *ds, const cfc_sort_descriptor_t *sorts,
+                  uint32_t num_sorts, void *userdata) {
+  int *depth;
+  cfc_sort_descriptor_t inner;
+  cfc_error_e rc;
+
+  depth = (int *)userdata;
+  if (*depth == 0 && num_sorts > 0u && sorts != NULL) {
+    *depth = 1;
+    inner.column_id = "inner_sort";
+    inner.direction = CFC_SORT_DESC;
+    rc = cfc_data_source_set_sorts(ds, &inner, 1u);
+    if (rc != CFC_OK) {
+      return rc;
+    }
+    return CFC_ERR_CONFLICT;
+  }
+  return CFC_OK;
+}
+
+static CFC_NO_DISCARD cfc_error_e reentrant_filter_cb(
+    cfc_data_source_t *ds, const cfc_filter_descriptor_t *filters,
+    uint32_t num_filters, void *userdata) {
+  int *depth;
+  cfc_filter_descriptor_t inner;
+  cfc_error_e rc;
+
+  depth = (int *)userdata;
+  if (*depth == 0 && num_filters > 0u && filters != NULL) {
+    *depth = 1;
+    inner.column_id = "inner_filter";
+    inner.op = CFC_FILTER_EQUALS;
+    inner.query = "ok";
+    rc = cfc_data_source_set_filters(ds, &inner, 1u);
+    if (rc != CFC_OK) {
+      return rc;
+    }
+    return CFC_ERR_CONFLICT;
+  }
+  return CFC_OK;
+}
+
+TEST test_data_source_reentrant_sort_and_filter_rollback(void) {
+  cfc_data_source_t *ds;
+  cfc_sort_descriptor_t s0;
+  cfc_sort_descriptor_t s1;
+  const cfc_sort_descriptor_t *got_s;
+  uint32_t got_ns;
+  cfc_filter_descriptor_t f0;
+  cfc_filter_descriptor_t f1;
+  const cfc_filter_descriptor_t *got_f;
+  uint32_t got_nf;
+  int depth;
+
+  ds = NULL;
+  ASSERT_EQ(CFC_OK, cfc_data_source_create(NULL, &ds));
+
+  s0.column_id = "initial_s";
+  s0.direction = CFC_SORT_ASC;
+  ASSERT_EQ(CFC_OK, cfc_data_source_set_sorts(ds, &s0, 1u));
+
+  f0.column_id = "initial_f";
+  f0.op = CFC_FILTER_CONTAINS;
+  f0.query = "init";
+  ASSERT_EQ(CFC_OK, cfc_data_source_set_filters(ds, &f0, 1u));
+
+  depth = 0;
+  ASSERT_EQ(CFC_OK, cfc_data_source_set_apply_sort_callback(
+                        ds, reentrant_sort_cb, &depth));
+  s1.column_id = "outer_s";
+  s1.direction = CFC_SORT_ASC;
+  ASSERT_EQ(CFC_ERR_CONFLICT, cfc_data_source_set_sorts(ds, &s1, 1u));
+  ASSERT_EQ(CFC_OK, cfc_data_source_get_sorts(ds, &got_s, &got_ns));
+  ASSERT_EQ(1u, got_ns);
+  ASSERT_STR_EQ("inner_sort", got_s[0].column_id);
+
+  depth = 0;
+  ASSERT_EQ(CFC_OK, cfc_data_source_set_apply_filter_callback(
+                        ds, reentrant_filter_cb, &depth));
+  f1.column_id = "outer_f";
+  f1.op = CFC_FILTER_EQUALS;
+  f1.query = "outer";
+  ASSERT_EQ(CFC_ERR_CONFLICT, cfc_data_source_set_filters(ds, &f1, 1u));
+  ASSERT_EQ(CFC_OK, cfc_data_source_get_filters(ds, &got_f, &got_nf));
+  ASSERT_EQ(1u, got_nf);
+  ASSERT_STR_EQ("inner_filter", got_f[0].column_id);
+
+  ASSERT_EQ(CFC_OK, cfc_data_source_destroy(&ds));
+  ASSERT_EQ(CFC_OK, cfc_signal_graph_shutdown_default());
+  PASS();
+}
+
 SUITE(data_source_paging_suite) {
   RUN_TEST(test_abstract_data_source_lifecycle_signals_and_errors);
+  RUN_TEST(test_data_source_reentrant_sort_and_filter_rollback);
 #ifndef CFC_NO_ROOM
   RUN_TEST(test_room_paging_sorting_filtering_sqli_and_invalidation);
 #ifdef CFC_TESTING

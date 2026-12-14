@@ -29,7 +29,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_i18n_buf_append(char *out_buf,
                                                       size_t *io_pos,
                                                       const char *src,
                                                       size_t len) {
-  if (*io_pos + len >= out_cap) {
+  if (len >= out_cap - *io_pos) {
     out_buf[0] = '\0';
     return CFC_ERR_OVERFLOW;
   }
@@ -122,13 +122,14 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_format_number(const char *locale,
   rc = cfc_i18n_extract_lang_destroy(locale, lang);
   grp_ch = ',';
   dec_ch = '.';
-  rc = (cfc_error_e)((int)rc +
-                     (int)cfc_i18n_separators_destroy(lang, &grp_ch, &dec_ch));
+  rc = cfc_i18n_err_acc_destroy(
+      cfc_i18n_separators_destroy(lang, &grp_ch, &dec_ch), rc);
 
   is_neg = (value < 0.0) ? CFC_TRUE : CFC_FALSE;
   abs_val = (is_neg == CFC_TRUE) ? -value : value;
-  rc = (cfc_error_e)((int)rc + (int)cfc_i18n_fmt_raw_f64_destroy(
-                                   abs_val, decimals, raw_buf));
+  raw_buf[0] = '\0';
+  rc = cfc_i18n_err_acc_destroy(
+      cfc_i18n_fmt_raw_f64_destroy(abs_val, decimals, raw_buf), rc);
 
   /* Suppress negative sign when rounding collapses -0.0001 to 0.00 */
   has_nonzero = CFC_FALSE;

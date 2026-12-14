@@ -167,15 +167,41 @@ cfc_os_mutex_free(struct AbstractHttpMutex *inner) {
 }
 #endif
 
+/**
+ * @brief Preserves the earliest non-OK `cfc_error_e` across mutex cleanup.
+ * @param next_err Newly observed cleanup error code.
+ * @param prev_err Previously accumulated error code.
+ * @return `prev_err` if non-OK, otherwise `next_err`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_sync_err_acc_destroy(cfc_error_e next_err, cfc_error_e prev_err) {
+  return (prev_err != CFC_OK) ? prev_err : next_err;
+}
+
+#ifndef CFC_SINGLE_THREADED
+/**
+ * @brief Frees `*ptr_ref` via `alloc`, clears `*ptr_ref = NULL`, and preserves
+ * `prev_err`.
+ * @param alloc Optional allocator (NULL uses default allocator).
+ * @param ptr_ref Non-NULL address of pointer to free.
+ * @param prev_err Previously accumulated error code.
+ * @return `prev_err` if non-OK, otherwise result of `cfc_alloc_free_ptr`.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_sync_free_acc_destroy(
+    const cfc_allocator_t *alloc, void **ptr_ref, cfc_error_e prev_err) {
+  void *raw;
+  raw = *ptr_ref;
+  *ptr_ref = NULL;
+  return cfc_sync_err_acc_destroy(cfc_alloc_free_ptr(alloc, raw), prev_err);
+}
+#endif
+
 CFC_NO_DISCARD cfc_error_e cfc_mutex_create(cfc_sync_mode_e mode,
                                             const cfc_allocator_t *alloc,
                                             cfc_mutex_t **out_mutex) {
   cfc_error_e rc;
   void *raw;
   cfc_mutex_t *mtx;
-#ifndef CFC_SINGLE_THREADED
-  cfc_error_e clean_rc;
-#endif
 
   if (out_mutex == NULL) {
     return CFC_ERR_INVAL;
@@ -191,6 +217,7 @@ CFC_NO_DISCARD cfc_error_e cfc_mutex_create(cfc_sync_mode_e mode,
     }
   }
 
+  raw = NULL;
   rc = cfc_alloc_malloc(alloc, sizeof(cfc_mutex_t), &raw);
   if (rc != CFC_OK) {
     return rc;
@@ -211,17 +238,18 @@ CFC_NO_DISCARD cfc_error_e cfc_mutex_create(cfc_sync_mode_e mode,
   if (mode == CFC_SYNC_MULTI_THREADED) {
     rc = cfc_os_mutex_init(&mtx->inner);
     if (rc != CFC_OK) {
-      clean_rc = cfc_alloc_free_ptr(alloc, mtx);
-      if (clean_rc != CFC_OK) {
-        return clean_rc;
-      }
-      return rc;
+      goto cleanup;
     }
   }
 #endif
 
   *out_mutex = mtx;
   return CFC_OK;
+
+#ifndef CFC_SINGLE_THREADED
+cleanup:
+  return cfc_sync_free_acc_destroy(alloc, &raw, rc);
+#endif
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_mutex_lock(cfc_mutex_t *mutex) {
@@ -261,7 +289,9 @@ CFC_NO_DISCARD cfc_error_e cfc_mutex_unlock(cfc_mutex_t *mutex) {
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_mutex_destroy(cfc_mutex_t **mutex) {
+#ifndef CFC_SINGLE_THREADED
   cfc_error_e rc;
+#endif
   cfc_mutex_t *inst;
   int has_alloc;
   cfc_allocator_t alloc_copy;
@@ -288,14 +318,9 @@ CFC_NO_DISCARD cfc_error_e cfc_mutex_destroy(cfc_mutex_t **mutex) {
   has_alloc = inst->has_custom_alloc;
   alloc_copy = inst->custom_alloc;
   alloc_ptr = has_alloc ? &alloc_copy : NULL;
-
-  rc = cfc_alloc_free_ptr(alloc_ptr, inst);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-
   *mutex = NULL;
-  return CFC_OK;
+
+  return cfc_sync_err_acc_destroy(cfc_alloc_free_ptr(alloc_ptr, inst), CFC_OK);
 }
 
 CFC_NO_DISCARD cfc_error_e

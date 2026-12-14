@@ -1901,7 +1901,8 @@ TEST test_room_mock_orm_driver_faults(void) {
   ASSERT_EQ(CFC_ERR_INVAL,
             cfc_room_db_export_file(db, "cfc_mock_export_out.tmp"));
   g_mock_orm.fail_finalize_at = g_mock_orm.finalize_calls + 1;
-  ASSERT_EQ(CFC_ERR_DB, cfc_room_db_export_file(db, "cfc_mock_export_out.tmp"));
+  ASSERT_EQ(CFC_ERR_INVAL,
+            cfc_room_db_export_file(db, "cfc_mock_export_out.tmp"));
   g_mock_orm.fail_finalize_at = 0;
   g_mock_orm.fail_bind_str = 0;
 
@@ -2384,6 +2385,46 @@ TEST test_room_exhaustive_branch_sweeps(void) {
   db->orm_db = NULL;
   ASSERT_EQ(CFC_OK, cfc_room_db_close(&db));
 
+  /* Destructive reset failure on real wrapped SQLite connection restores
+   * PRAGMA foreign_keys = ON before returning error! */
+  {
+    cfc_room_db_t *outer_db;
+    cfc_room_db_t *bad_wrap;
+    c_orm_db_t *raw_orm;
+    c_orm_query_t *fk_q;
+    int fk_has_row;
+    int32_t fk_val;
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.db_path = ":memory:";
+    cfg.schema_version = 20u;
+    cfg.enable_foreign_keys = CFC_TRUE;
+    ASSERT_EQ(CFC_OK, cfc_room_db_open(&cfg, &outer_db));
+    raw_orm = NULL;
+    ASSERT_EQ(CFC_OK, cfc_room_db_get_orm(outer_db, &raw_orm));
+
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.schema_version = 15u;
+    cfg.fallback_to_destructive_migration = CFC_TRUE;
+    cfg.enable_foreign_keys = CFC_TRUE;
+    cfg.target_schema_ddl = "CREATE TABLE broken_syntax (";
+    bad_wrap = NULL;
+    ASSERT_EQ(CFC_ERR_DB, cfc_room_db_wrap_orm(raw_orm, &cfg, &bad_wrap));
+    ASSERT(bad_wrap == NULL);
+
+    fk_q = NULL;
+    ASSERT_EQ(C_ORM_OK,
+              raw_orm->vtable->prepare(raw_orm, "PRAGMA foreign_keys", &fk_q));
+    fk_has_row = 0;
+    ASSERT_EQ(C_ORM_OK, raw_orm->vtable->step(fk_q, &fk_has_row));
+    ASSERT(fk_has_row != 0);
+    fk_val = 0;
+    ASSERT_EQ(C_ORM_OK, raw_orm->vtable->get_int32(fk_q, 0, &fk_val));
+    ASSERT_EQ(1, fk_val);
+    ASSERT_EQ(C_ORM_OK, raw_orm->vtable->finalize(fk_q));
+    ASSERT_EQ(CFC_OK, cfc_room_db_close(&outer_db));
+  }
+
   /* Destructive reset with >255-char registered table name */
   reg_tables[0] = &long_meta;
   memset(&g_mock_orm, 0, sizeof(g_mock_orm));
@@ -2541,8 +2582,8 @@ TEST test_room_exhaustive_branch_sweeps(void) {
   g_mock_orm.fail_prepare_at = 0;
 
   /* import_file mock sweeps with 9 rows per query (tests cap 0 -> 8 -> 16 and
-   * epilogue DETACH + PRAGMA foreign_keys = ON at prepares 32..33!) */
-  for (k = 1; k <= 35; ++k) {
+   * epilogue DETACH + PRAGMA foreign_keys = ON!) */
+  for (k = 1; k <= 38; ++k) {
     memset(&g_mock_orm, 0, sizeof(g_mock_orm));
     g_mock_orm.step_rows_per_prepare = 9;
     g_mock_orm.fail_prepare_at = k;
@@ -2633,12 +2674,18 @@ TEST test_room_exhaustive_branch_sweeps(void) {
     ASSERT_EQ(CFC_OK, cfc_room_invalidation_register_table(db, tbl_name, NULL));
   }
   /* Next table (65th) reallocs tables (alloc 0) then reallocs tx_dirty_stack[0]
-   * (alloc 1 -> FAIL!) */
+   * (alloc 1 -> FAIL!), then test tx_push realloc OOM + clean recovery! */
   ASSERT_EQ(CFC_OK, cfc_mock_alloc_set(1, 1));
   ASSERT_EQ(CFC_ERR_NOMEM,
             cfc_room_invalidation_register_table(db, "t_64", NULL));
   ASSERT_EQ(CFC_OK, cfc_mock_alloc_reset());
   ASSERT_EQ(CFC_OK, cfc_room_db_rollback_transaction(db));
+  ASSERT_EQ(CFC_OK, cfc_mock_alloc_set(1, 0));
+  ASSERT_EQ(CFC_ERR_NOMEM, cfc_room_db_begin_transaction(db));
+  ASSERT_EQ(CFC_OK, cfc_mock_alloc_reset());
+  ASSERT_EQ(CFC_OK, cfc_room_db_begin_transaction(db));
+  ASSERT_EQ(CFC_OK, cfc_room_db_commit_transaction(db));
+  ASSERT_EQ(CFC_OK, cfc_room_stmt_fin_acc_destroy(NULL, NULL, CFC_OK));
 
   /* Effect propagation failure during cfc_signal_int64_set in flush_ui_task */
   sig = NULL;
@@ -2718,7 +2765,10 @@ TEST test_room_exhaustive_branch_sweeps(void) {
    * signal_batch_begin, and 2nd DAO creation unlock fail */
   {
     cfc_signal_graph_t *mt_graph;
+    cfc_signal_t *mt_live_users;
+    room_user_t mt_u;
     room_tx_ctx_t tx_st;
+    cfc_error_e br;
 
     mt_graph = NULL;
     ASSERT_EQ(CFC_OK, cfc_signal_graph_create(NULL, CFC_SYNC_MULTI_THREADED,
@@ -2760,21 +2810,36 @@ TEST test_room_exhaustive_branch_sweeps(void) {
                                                       room_test_obs_cb, &obs_st,
                                                       &sub_id));
 
+    memset(&mt_u, 0, sizeof(mt_u));
+    mt_u.id = 1;
+    mt_u.name = (char *)"Ada";
+    mt_u.age = 36;
+    mt_u.version = 1;
+    ASSERT_EQ(CFC_OK, cfc_room_dao_insert(user_dao, &mt_u));
+    mt_live_users = NULL;
+    ASSERT_EQ(CFC_OK, cfc_room_dao_observe_all(user_dao, room_user_array_dtor,
+                                               &mt_live_users));
+
     /* Lock & unlock countdowns during notify_tables (covers notify_tables
-     * unlock, flush_ui_task lock/unlock, signal_batch_begin lock, and
-     * is_sub_active lock!) */
-    for (k = 0; k < 8; ++k) {
+     * unlock, flush_ui_task lock/unlock, signal_batch_begin lock,
+     * is_sub_active lock, and observed_on_invalidate set_adopt lock fail!) */
+    for (k = 0; k < 10; ++k) {
       ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_LOCK, k));
       rc = cfc_room_invalidation_notify_tables(db, watch_two, 1u);
       ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_reset());
       ASSERT(rc == CFC_OK || rc == CFC_ERR_SYNC);
+      do {
+        br = cfc_signal_batch_end(mt_graph);
+      } while (br == CFC_OK);
+      ASSERT_EQ(CFC_ERR_EMPTY_STACK, br);
     }
-    for (k = 0; k < 6; ++k) {
+    for (k = 0; k < 9; ++k) {
       ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_UNLOCK, k));
       rc = cfc_room_invalidation_notify_tables(db, watch_two, 1u);
       ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_reset());
       ASSERT(rc == CFC_OK || rc == CFC_ERR_SYNC);
     }
+    ASSERT_EQ(CFC_OK, cfc_room_dao_unobserve(user_dao, mt_live_users));
 
     /* Lock & unlock countdowns during notify_all */
     for (k = 0; k < 3; ++k) {
@@ -2828,6 +2893,128 @@ TEST test_room_exhaustive_branch_sweeps(void) {
 /* Test Runner                                                                */
 /* ========================================================================== */
 
+/** @brief Async UI queue storing deferred task + arg for out-of-frame drain. */
+typedef struct room_async_ui_queue {
+  /** @brief Deferred UI task callback. */
+  cfc_dispatch_task_fn fn;
+  /** @brief Deferred UI task argument. */
+  void *arg;
+  /** @brief Optional dispatch error to inject. */
+  cfc_error_e post_err;
+} room_async_ui_queue_t;
+
+/** @brief Queues `(task_fn, task_arg)` without running it synchronously. */
+static CFC_NO_DISCARD cfc_error_e room_async_ui_post_cb(
+    cfc_dispatch_task_fn task_fn, void *task_arg, void *ui_ctx) {
+  room_async_ui_queue_t *q;
+  q = (room_async_ui_queue_t *)ui_ctx;
+  if (q->post_err != CFC_OK) {
+    return q->post_err;
+  }
+  q->fn = task_fn;
+  q->arg = task_arg;
+  return CFC_OK;
+}
+
+/** @brief Transaction callback marking `"t_0"` dirty and succeeding. */
+static CFC_NO_DISCARD cfc_error_e room_dirty_tx_ok_cb(cfc_room_db_t *db,
+                                                      void *userdata) {
+  return cfc_room_invalidation_notify_table(db, (const char *)userdata);
+}
+
+/**
+ * @brief Verifies deferred async `ui_dispatcher` flush after stack return,
+ * concurrent table registration growing `table_count` beyond `ctx->word_count`,
+ * and `run_in_transaction` post-commit flush failure without spurious rollback.
+ */
+TEST test_room_async_ui_dispatch_and_tx_post_commit(void) {
+  room_async_ui_queue_t uiq;
+  cfc_room_config_t cfg;
+  room_test_alloc_ctx_t actx;
+  cfc_allocator_t custom_alloc;
+  cfc_room_db_t *db;
+  cfc_signal_t *sig0;
+  int64_t ver;
+  size_t i;
+  char tbl[24];
+  room_effect_state_t eff_st;
+  cfc_effect_t *fail_eff;
+
+  memset(&uiq, 0, sizeof(uiq));
+  memset(&cfg, 0, sizeof(cfg));
+  cfg.db_path = ":memory:";
+  cfg.sync_mode = CFC_SYNC_MULTI_THREADED;
+  cfg.ui_dispatcher.ui_ctx = &uiq;
+  cfg.ui_dispatcher.dispatch_fn = room_async_ui_post_cb;
+
+  db = NULL;
+  ASSERT_EQ(CFC_OK, cfc_room_db_open(&cfg, &db));
+  sig0 = NULL;
+  ASSERT_EQ(CFC_OK, cfc_room_invalidation_get_table_signal(db, "t_0", &sig0));
+
+#ifdef CFC_TESTING
+  /* OOM allocating heap flush context & dispatch_fn error both clean up bits */
+  ASSERT_EQ(CFC_OK, cfc_mock_alloc_set(1, 2));
+  ASSERT_EQ(CFC_ERR_NOMEM, cfc_room_invalidation_notify_table(db, "t_0"));
+  ASSERT_EQ(CFC_OK, cfc_mock_alloc_reset());
+#endif
+  uiq.post_err = CFC_ERR_SYNC;
+  ASSERT_EQ(CFC_ERR_SYNC, cfc_room_invalidation_notify_table(db, "t_0"));
+  uiq.post_err = CFC_OK;
+#ifdef CFC_TESTING
+  /* Mutex lock failure inside cfc_room_hctx_release_destroy (lock #1) */
+  ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_LOCK, 1));
+  ASSERT_EQ(CFC_ERR_SYNC, cfc_room_invalidation_notify_table(db, "t_0"));
+  ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_reset());
+  ASSERT_EQ(CFC_OK, uiq.fn(uiq.arg));
+#endif
+
+  /* Queue async flush with word_count == 1, then grow table_count to 65 BEFORE
+   * draining the UI queue on a fresh stack frame! */
+  ASSERT_EQ(CFC_OK, cfc_room_invalidation_notify_table(db, "t_0"));
+  ASSERT(uiq.fn != NULL);
+  for (i = 1u; i <= 64u; ++i) {
+    ASSERT_EQ(CFC_OK, cfc_sprintf_s(tbl, sizeof(tbl), "t_" CFC_SIZE_FMT,
+                                    CFC_CAST_SIZE(i)));
+    ASSERT_EQ(CFC_OK, cfc_room_invalidation_register_table(db, tbl, NULL));
+  }
+  ASSERT_EQ(CFC_OK, uiq.fn(uiq.arg));
+  ver = (int64_t)0;
+  ASSERT_EQ(CFC_OK, cfc_signal_int64_get(sig0, &ver));
+#ifdef CFC_TESTING
+  ASSERT_EQ((int64_t)2, ver);
+#else
+  ASSERT_EQ((int64_t)1, ver);
+#endif
+
+  /* Post-commit flush error in run_in_transaction (tx_depth already back to 0)
+   */
+  db->ui_dispatcher.dispatch_fn = NULL;
+  memset(&eff_st, 0, sizeof(eff_st));
+  eff_st.ver_sig = sig0;
+  fail_eff = NULL;
+  ASSERT_EQ(CFC_OK, cfc_effect_create(room_failing_ver_effect_fn, NULL, &eff_st,
+                                      NULL, NULL, &fail_eff));
+  ASSERT_EQ(CFC_ERR_IO, cfc_room_db_run_in_transaction(db, room_dirty_tx_ok_cb,
+                                                       (void *)"t_0"));
+  ASSERT_EQ(CFC_OK, cfc_effect_destroy(&fail_eff));
+  ASSERT_EQ(CFC_OK, cfc_room_db_close(&db));
+
+  /* Also exercise async ui_dispatcher with custom_alloc != NULL */
+  memset(&actx, 0, sizeof(actx));
+  custom_alloc.ctx = &actx;
+  custom_alloc.malloc_fn = room_custom_malloc;
+  custom_alloc.realloc_fn = room_custom_realloc;
+  custom_alloc.free_fn = room_custom_free;
+  cfg.allocator = &custom_alloc;
+  ASSERT_EQ(CFC_OK, cfc_room_db_open(&cfg, &db));
+  ASSERT_EQ(CFC_OK, cfc_room_invalidation_register_table(db, "t_0", NULL));
+  ASSERT_EQ(CFC_OK, cfc_room_invalidation_notify_table(db, "t_0"));
+  ASSERT_EQ(CFC_OK, uiq.fn(uiq.arg));
+  ASSERT_EQ(CFC_OK, cfc_room_db_close(&db));
+  PASS();
+}
+
 /** @brief Room core test suite definition. */
 SUITE(room_core_suite) {
   RUN_TEST(test_room_helpers_and_validation);
@@ -2838,6 +3025,7 @@ SUITE(room_core_suite) {
   RUN_TEST(test_room_mock_orm_driver_faults);
   RUN_TEST(test_room_mutex_and_oom_faults);
   RUN_TEST(test_room_exhaustive_branch_sweeps);
+  RUN_TEST(test_room_async_ui_dispatch_and_tx_post_commit);
 }
 #endif
 

@@ -16,17 +16,22 @@
 /* clang-format on */
 
 #ifdef CFC_TESTING
+static CFC_NO_DISCARD cfc_error_e i18n_try_malloc_destroy(size_t sz,
+                                                          void **out_p) {
+  return cfc_malloc(sz, out_p);
+}
+
 static void *cdd_i18n_hook_malloc(size_t sz) {
   void *p;
   cfc_error_e rc;
   p = NULL;
-  rc = cfc_malloc(sz, &p);
+  rc = i18n_try_malloc_destroy(sz, &p);
   return (rc == CFC_OK) ? p : NULL;
 }
 
 static void cdd_i18n_hook_free(void *p) {
   cfc_error_e rc;
-  rc = cfc_free_ptr(p);
+  rc = cfc_free(&p);
   if (rc != CFC_OK) {
     return;
   }
@@ -98,7 +103,7 @@ static CFC_NO_DISCARD cfc_error_e i18n_fault_free_cb(void *ctx, void *p) {
   i18n_fail_free_ctx_t *fc;
   cfc_error_e rc;
   fc = (i18n_fail_free_ctx_t *)ctx;
-  rc = cfc_alloc_free_ptr(NULL, p);
+  rc = cfc_free(&p);
   if (fc != NULL && fc->free_err != CFC_OK) {
     return fc->free_err;
   }
@@ -862,79 +867,115 @@ run_i18n_oom_workload(const char *catalog_file) {
   memset(&spy, 0, sizeof(spy));
   loc_sig = NULL;
   rtl_sig = NULL;
-  rc = cfc_i18n_get_locale_signal(i18n, &loc_sig);
-  rc = (rc == CFC_OK) ? cfc_i18n_get_rtl_signal(i18n, &rtl_sig) : rc;
-  spy.loc_sig = loc_sig;
-  spy.rtl_sig = rtl_sig;
   eff_loc = NULL;
   eff_rtl = NULL;
-  rc = (rc == CFC_OK) ? cfc_effect_create(i18n_spy_effect_cb, NULL, &spy, NULL,
-                                          NULL, &eff_loc)
-                      : rc;
+  rc = cfc_i18n_get_locale_signal(i18n, &loc_sig);
   if (rc != CFC_OK) {
-    dr = cfc_i18n_destroy(&i18n);
-    return (rc != CFC_OK) ? rc : dr;
+    goto cleanup;
+  }
+  rc = cfc_i18n_get_rtl_signal(i18n, &rtl_sig);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  spy.loc_sig = loc_sig;
+  spy.rtl_sig = rtl_sig;
+  rc = cfc_effect_create(i18n_spy_effect_cb, NULL, &spy, NULL, NULL, &eff_loc);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
   /* First locale switch tests locale_signal propagation OOM */
   rc = cfc_i18n_set_locale(i18n, "fr-CA");
-  dr = cfc_effect_destroy(&eff_loc);
-  rc = (rc != CFC_OK) ? rc : dr;
   if (rc != CFC_OK) {
-    dr = cfc_i18n_destroy(&i18n);
-    return (rc != CFC_OK) ? rc : dr;
+    goto cleanup;
+  }
+  rc = cfc_effect_destroy(&eff_loc);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
   /* Second switch with subscriber ONLY on rtl_signal tests rtl_signal OOM
    * rollback! */
   rc = cfc_effect_create(i18n_oom_rtl_only_cb, NULL, rtl_sig, NULL, NULL,
                          &eff_rtl);
   if (rc != CFC_OK) {
-    dr = cfc_i18n_destroy(&i18n);
-    return (rc != CFC_OK) ? rc : dr;
+    goto cleanup;
   }
   rc = cfc_i18n_set_locale(i18n, "ar-SA");
-  dr = cfc_effect_destroy(&eff_rtl);
-  rc = (rc != CFC_OK) ? rc : dr;
   if (rc != CFC_OK) {
-    dr = cfc_i18n_destroy(&i18n);
-    return (rc != CFC_OK) ? rc : dr;
+    goto cleanup;
+  }
+  rc = cfc_effect_destroy(&eff_rtl);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 #else
   rc = cfc_i18n_set_locale(i18n, "ar-SA");
   if (rc != CFC_OK) {
-    dr = cfc_i18n_destroy(&i18n);
-    return (rc != CFC_OK) ? rc : dr;
+    goto cleanup;
   }
 #endif
 
   rc = cfc_i18n_set_fallback_locale(i18n, "en-US");
   if (rc != CFC_OK) {
-    dr = cfc_i18n_destroy(&i18n);
-    return (rc != CFC_OK) ? rc : dr;
+    goto cleanup;
   }
 
   /* Populate >4 catalogs and >8 entries + nested JSON + file load */
   rc = cfc_i18n_set(i18n, "c1", "k", "v");
-  rc = (rc == CFC_OK) ? cfc_i18n_set(i18n, "c2", "k", "v") : rc;
-  rc = (rc == CFC_OK) ? cfc_i18n_set(i18n, "c3", "k", "v") : rc;
-  rc = (rc == CFC_OK) ? cfc_i18n_set(i18n, "c4", "k", "v") : rc;
-  rc = (rc == CFC_OK) ? cfc_i18n_set(i18n, "c5", "k", "v") : rc;
-  for (k = 0; k < 9 && rc == CFC_OK; ++k) {
-    rc = cfc_sprintf_s(kbuf, sizeof(kbuf), "k%d", k);
-    rc = (rc == CFC_OK) ? cfc_i18n_set(i18n, "ar-SA", kbuf, "val") : rc;
-  }
-  rc = (rc == CFC_OK) ? cfc_i18n_set(i18n, "ar-SA", "k0", "updated") : rc;
-  rc = (rc == CFC_OK)
-           ? cfc_i18n_load_catalog_json(
-                 i18n, "en-US", "{\"auth\":{\"login\":{\"btn\":\"Sign in\"}}}")
-           : rc;
-  rc = (rc == CFC_OK) ? cfc_i18n_load_catalog_file(i18n, "fr", catalog_file)
-                      : rc;
   if (rc != CFC_OK) {
-    dr = cfc_i18n_destroy(&i18n);
-    return (rc != CFC_OK) ? rc : dr;
+    goto cleanup;
+  }
+  rc = cfc_i18n_set(i18n, "c2", "k", "v");
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = cfc_i18n_set(i18n, "c3", "k", "v");
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = cfc_i18n_set(i18n, "c4", "k", "v");
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = cfc_i18n_set(i18n, "c5", "k", "v");
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  for (k = 0; k < 9; ++k) {
+    rc = cfc_sprintf_s(kbuf, sizeof(kbuf), "k%d", k);
+    if (rc != CFC_OK) {
+      goto cleanup;
+    }
+    rc = cfc_i18n_set(i18n, "ar-SA", kbuf, "val");
+    if (rc != CFC_OK) {
+      goto cleanup;
+    }
+  }
+  rc = cfc_i18n_set(i18n, "ar-SA", "k0", "updated");
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = cfc_i18n_load_catalog_json(
+      i18n, "en-US", "{\"auth\":{\"login\":{\"btn\":\"Sign in\"}}}");
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = cfc_i18n_load_catalog_file(i18n, "fr", catalog_file);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 
   rc = cfc_i18n_get(i18n, "auth.login.btn", &val);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+
+cleanup:
+#ifndef CFC_NO_SIGNALS
+  dr = cfc_effect_destroy(&eff_loc);
+  rc = (rc != CFC_OK) ? rc : dr;
+  dr = cfc_effect_destroy(&eff_rtl);
+  rc = (rc != CFC_OK) ? rc : dr;
+#endif
   dr = cfc_i18n_destroy(&i18n);
   return (rc != CFC_OK) ? rc : dr;
 }

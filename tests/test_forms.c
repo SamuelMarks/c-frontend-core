@@ -1731,7 +1731,14 @@ static CFC_NO_DISCARD cfc_error_e run_forms_oom_workload(void) {
           return rc;
         }
         rc = cfc_form_node_from_control(ac, &node);
-        rc = (rc == CFC_OK) ? cfc_form_array_push(arr, node) : rc;
+        if (rc != CFC_OK) {
+          dr = cfc_form_control_destroy(&ac);
+          dr = cfc_form_array_destroy(&arr);
+          dr = cfc_form_group_destroy(&g[i]);
+          dr = cfc_wizard_destroy(&wiz);
+          return rc;
+        }
+        rc = cfc_form_array_push(arr, node);
         if (rc != CFC_OK) {
           dr = cfc_form_control_destroy(&ac);
           dr = cfc_form_array_destroy(&arr);
@@ -1741,7 +1748,13 @@ static CFC_NO_DISCARD cfc_error_e run_forms_oom_workload(void) {
         }
       }
       rc = cfc_form_node_from_array(arr, &node);
-      rc = (rc == CFC_OK) ? cfc_form_group_add_node(g[i], "arr", node) : rc;
+      if (rc != CFC_OK) {
+        dr = cfc_form_array_destroy(&arr);
+        dr = cfc_form_group_destroy(&g[i]);
+        dr = cfc_wizard_destroy(&wiz);
+        return rc;
+      }
+      rc = cfc_form_group_add_node(g[i], "arr", node);
       if (rc != CFC_OK) {
         dr = cfc_form_array_destroy(&arr);
         dr = cfc_form_group_destroy(&g[i]);
@@ -1828,7 +1841,13 @@ static CFC_NO_DISCARD cfc_error_e run_forms_oom_workload(void) {
           return rc;
         }
         rc = cfc_form_node_from_control(inv_ac, &node);
-        rc = (rc == CFC_OK) ? cfc_form_array_insert_at(arr, 0u, node) : rc;
+        if (rc != CFC_OK) {
+          dr = cfc_form_control_destroy(&inv_ac);
+          dr = cfc_form_group_destroy(&g[i]);
+          dr = cfc_wizard_destroy(&wiz);
+          return rc;
+        }
+        rc = cfc_form_array_insert_at(arr, 0u, node);
         if (rc != CFC_OK) {
           dr = cfc_form_control_destroy(&inv_ac);
           dr = cfc_form_group_destroy(&g[i]);
@@ -1844,10 +1863,19 @@ static CFC_NO_DISCARD cfc_error_e run_forms_oom_workload(void) {
         }
       }
       rc = cfc_form_control_set_async_validator(c, mock_async_validator, &actx);
-      rc = (rc == CFC_OK) ? cfc_form_control_validate(c, NULL) : rc;
-      rc = (rc == CFC_OK) ? cfc_form_control_complete_async_validation(
-                                c, actx.last_ticket, CFC_FALSE, "async_err")
-                          : rc;
+      if (rc != CFC_OK) {
+        dr = cfc_form_group_destroy(&g[i]);
+        dr = cfc_wizard_destroy(&wiz);
+        return rc;
+      }
+      rc = cfc_form_control_validate(c, NULL);
+      if (rc != CFC_OK) {
+        dr = cfc_form_group_destroy(&g[i]);
+        dr = cfc_wizard_destroy(&wiz);
+        return rc;
+      }
+      rc = cfc_form_control_complete_async_validation(c, actx.last_ticket,
+                                                      CFC_FALSE, "async_err");
       if (rc != CFC_OK) {
         dr = cfc_form_group_destroy(&g[i]);
         dr = cfc_wizard_destroy(&wiz);
@@ -1860,7 +1888,12 @@ static CFC_NO_DISCARD cfc_error_e run_forms_oom_workload(void) {
         return rc;
       }
       rc = cfc_form_control_set_async_validator(c, NULL, NULL);
-      rc = (rc == CFC_OK) ? cfc_form_control_validate(c, NULL) : rc;
+      if (rc != CFC_OK) {
+        dr = cfc_form_group_destroy(&g[i]);
+        dr = cfc_wizard_destroy(&wiz);
+        return rc;
+      }
+      rc = cfc_form_control_validate(c, NULL);
       if (rc != CFC_OK) {
         dr = cfc_form_group_destroy(&g[i]);
         dr = cfc_wizard_destroy(&wiz);
@@ -1869,19 +1902,36 @@ static CFC_NO_DISCARD cfc_error_e run_forms_oom_workload(void) {
     }
 
     rc = cfc_sprintf_s(pid, sizeof(pid), "p%d", i);
-    rc = (rc == CFC_OK) ? cfc_wizard_add_page(wiz, pid, g[i]) : rc;
     if (rc != CFC_OK) {
       dr = cfc_form_group_destroy(&g[i]);
       dr = cfc_wizard_destroy(&wiz);
-      return (rc != CFC_OK) ? rc : dr;
+      return rc;
+    }
+    rc = cfc_wizard_add_page(wiz, pid, g[i]);
+    if (rc != CFC_OK) {
+      dr = cfc_form_group_destroy(&g[i]);
+      dr = cfc_wizard_destroy(&wiz);
+      return rc;
     }
   }
 
   /* Exercise wizard navigation & reset under OOM */
   rc = cfc_wizard_next(wiz);
-  rc = (rc == CFC_OK) ? cfc_wizard_prev(wiz) : rc;
-  rc = (rc == CFC_OK) ? cfc_wizard_go_to_index(wiz, 2u) : rc;
-  rc = (rc == CFC_OK) ? cfc_wizard_reset(wiz) : rc;
+  if (rc != CFC_OK) {
+    dr = cfc_wizard_destroy(&wiz);
+    return rc;
+  }
+  rc = cfc_wizard_prev(wiz);
+  if (rc != CFC_OK) {
+    dr = cfc_wizard_destroy(&wiz);
+    return rc;
+  }
+  rc = cfc_wizard_go_to_index(wiz, 2u);
+  if (rc != CFC_OK) {
+    dr = cfc_wizard_destroy(&wiz);
+    return rc;
+  }
+  rc = cfc_wizard_reset(wiz);
   if (rc != CFC_OK) {
     dr = cfc_wizard_destroy(&wiz);
     return rc;
@@ -1975,7 +2025,7 @@ static CFC_NO_DISCARD cfc_error_e fault_free_cb(void *ctx, void *ptr) {
   fault_ctrl_ctx_t *fc;
   cfc_error_e rc;
   fc = (fault_ctrl_ctx_t *)ctx;
-  rc = cfc_alloc_free_ptr(NULL, ptr);
+  rc = cfc_free(&ptr);
   if (fc != NULL && fc->free_err != CFC_OK) {
     return fc->free_err;
   }
@@ -2739,6 +2789,173 @@ TEST test_forms_exhaustive_branches(void) {
   PASS();
 }
 
+/**
+ * @brief Custom pointer equality comparator always reporting unequal so
+ * in-place pointer mutations re-emit through `set_value`.
+ */
+static CFC_NO_DISCARD cfc_error_e always_unequal_ptr_eq(cfc_signal_payload_u a,
+                                                        cfc_signal_payload_u b,
+                                                        cfc_bool_e *out_equal) {
+  *out_equal = (cfc_bool_e)((int)CFC_FALSE + (((a.ptr_val == b.ptr_val)) * 0));
+  return CFC_OK;
+}
+
+/**
+ * @brief CVA `register_on_change_fn` tracking unregistrations (`cb == NULL`).
+ */
+static CFC_NO_DISCARD cfc_error_e track_unreg_change_cb(void *widget,
+                                                        cfc_cva_change_cb cb,
+                                                        void *userdata) {
+  int *unreg_cnt;
+  unreg_cnt = (int *)widget;
+  if (cb == NULL && userdata == NULL) {
+    *unreg_cnt += 1;
+  }
+  return CFC_OK;
+}
+
+/**
+ * @brief CVA `register_on_touched_fn` failing on registration (`cb != NULL`)
+ * and incrementing counter if unregistration (`cb == NULL`) is ever called.
+ */
+static CFC_NO_DISCARD cfc_error_e fail_reg_touch_cb(void *widget,
+                                                    cfc_cva_touch_cb cb,
+                                                    void *userdata) {
+  int *unreg_cnt;
+  unreg_cnt = (int *)widget;
+  if (cb == NULL && userdata == NULL) {
+    *unreg_cnt += 100;
+    return CFC_OK;
+  }
+  return CFC_ERR_IO;
+}
+
+/**
+ * @brief CVA `write_value_fn` configured to fail when `*unreg_cnt < 0`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cond_fail_cva_write_cb(void *widget, cfc_signal_payload_u val) {
+  int *unreg_cnt;
+  unreg_cnt = (int *)widget;
+  if (*unreg_cnt < 0) {
+    return (cfc_error_e)((int)CFC_ERR_IO + ((val.i32_val == 0) * 0));
+  }
+  return CFC_OK;
+}
+
+TEST test_forms_cleanup_and_rollback_regressions(void) {
+  cfc_form_control_t *ctrl;
+  cfc_form_group_t *grp;
+  cfc_wizard_t *wiz;
+  cfc_signal_payload_u v;
+  cfc_form_status_e st;
+  cfc_form_control_config_t cfg;
+  fault_ctrl_ctx_t fctx;
+  async_val_ctx_t actx;
+  cfc_cva_t cva;
+  int unreg_cnt;
+  int *p1;
+  int *p2;
+
+  /* 1. enable() propagates DISABLED -> VALID to parent FormGroup & Wizard */
+  memset(&v, 0, sizeof(v));
+  v.str_val = (char *)(size_t) "ok";
+  ctrl = NULL;
+  grp = NULL;
+  wiz = NULL;
+  ASSERT_EQ(CFC_OK,
+            cfc_form_control_create(v, CFC_SIGNAL_TYPE_STRING, NULL, &ctrl));
+  ASSERT_EQ(CFC_OK, cfc_form_group_create(NULL, &grp));
+  ASSERT_EQ(CFC_OK, cfc_form_group_add_control(grp, "f", ctrl));
+  ASSERT_EQ(CFC_OK, cfc_wizard_create(NULL, &wiz));
+  ASSERT_EQ(CFC_OK, cfc_wizard_add_page(wiz, "step1", grp));
+
+  ASSERT_EQ(CFC_OK, cfc_form_control_disable(ctrl));
+  ASSERT_EQ(CFC_OK, cfc_form_group_get_status(grp, &st));
+  ASSERT_EQ(CFC_FORM_DISABLED, st);
+
+  ASSERT_EQ(CFC_OK, cfc_form_control_enable(ctrl));
+  ASSERT_EQ(CFC_OK, cfc_form_group_get_status(grp, &st));
+  ASSERT_EQ(CFC_FORM_VALID, st);
+
+  /* 2. Failed async_validator_fn rolls back PENDING on ctrl & parent group */
+  memset(&actx, 0, sizeof(actx));
+  actx.start_err = CFC_ERR_NETWORK;
+  ASSERT_EQ(CFC_OK, cfc_form_control_set_async_validator(
+                        ctrl, mock_async_validator, &actx));
+  ASSERT_EQ(CFC_ERR_NETWORK, cfc_form_control_validate(ctrl, &st));
+  ASSERT_EQ(CFC_OK, cfc_form_control_get_status(ctrl, &st));
+  ASSERT_EQ(CFC_FORM_VALID, st);
+  ASSERT_EQ(CFC_OK, cfc_form_group_get_status(grp, &st));
+  ASSERT_EQ(CFC_FORM_VALID, st);
+  ASSERT_EQ(CFC_OK, cfc_form_control_set_async_validator(ctrl, NULL, NULL));
+
+  /* 3. Failed add_validator rolls back validator_count */
+  memset(&fctx, 0, sizeof(fctx));
+  fctx.val_err = CFC_ERR_IO;
+  ASSERT_EQ(CFC_ERR_IO, cfc_form_control_add_validator(
+                            ctrl, fault_sync_validator_cb, &fctx));
+  ASSERT_EQ(0u, ctrl->validator_count);
+
+  /* 4. bind_cva partial registration rollback only unregisters registered cb */
+  unreg_cnt = -1;
+  memset(&cva, 0, sizeof(cva));
+  cva.widget = &unreg_cnt;
+  cva.write_value_fn = cond_fail_cva_write_cb;
+  cva.register_on_change_fn = track_unreg_change_cb;
+  cva.register_on_touched_fn = fail_reg_touch_cb;
+  ASSERT_EQ(CFC_ERR_IO, cfc_form_control_bind_cva(ctrl, &cva));
+  ASSERT_EQ(-1, unreg_cnt);
+
+  unreg_cnt = 0;
+  ASSERT_EQ(CFC_ERR_IO, cfc_form_control_bind_cva(ctrl, &cva));
+  ASSERT_EQ(1, unreg_cnt);
+
+  ASSERT_EQ(CFC_OK, cfc_wizard_destroy(&wiz));
+  ASSERT_EQ(CFC_OK, cfc_form_group_destroy(&grp));
+  ASSERT_EQ(CFC_OK, cfc_form_control_destroy(&ctrl));
+
+  /* 5. Self-pointer set_value with custom equality_fn & create rollback dtor */
+  g_ptr_dtor_count = 0;
+  p1 = (int *)malloc(sizeof(int));
+  p2 = (int *)malloc(sizeof(int));
+  ASSERT(p1 != NULL && p2 != NULL);
+  *p1 = 10;
+  *p2 = 20;
+
+  memset(&cfg, 0, sizeof(cfg));
+  cfg.destructor_fn = test_ptr_dtor;
+  cfg.equality_fn = always_unequal_ptr_eq;
+
+#ifdef CFC_TESTING
+  /* Constructor signal OOM must NOT destroy caller's p1! */
+  memset(&v, 0, sizeof(v));
+  v.ptr_val = p1;
+  ASSERT_EQ(CFC_OK, cfc_mock_alloc_set(2, 1));
+  ASSERT_EQ(CFC_ERR_NOMEM,
+            cfc_form_control_create(v, CFC_SIGNAL_TYPE_POINTER, &cfg, &ctrl));
+  ASSERT_EQ(CFC_OK, cfc_mock_alloc_reset());
+  ASSERT_EQ(0, g_ptr_dtor_count);
+#endif
+
+  memset(&v, 0, sizeof(v));
+  v.ptr_val = p1;
+  ASSERT_EQ(CFC_OK,
+            cfc_form_control_create(v, CFC_SIGNAL_TYPE_POINTER, &cfg, &ctrl));
+  v.ptr_val = p2;
+  ASSERT_EQ(CFC_OK, cfc_form_control_set_value(ctrl, v));
+  ASSERT_EQ(0, g_ptr_dtor_count);
+  /* Re-setting p2 onto current_value == p2 (!= initial p1) must NOT free p2! */
+  *p2 = 21;
+  ASSERT_EQ(CFC_OK, cfc_form_control_set_value(ctrl, v));
+  ASSERT_EQ(0, g_ptr_dtor_count);
+
+  ASSERT_EQ(CFC_OK, cfc_form_control_destroy(&ctrl));
+  ASSERT_EQ(2, g_ptr_dtor_count);
+
+  PASS();
+}
+
 SUITE(forms_suite) {
   RUN_TEST(test_builtin_validators_email_and_pattern);
   RUN_TEST(test_form_control_cva_debounce_and_async_tickets);
@@ -2750,6 +2967,7 @@ SUITE(forms_suite) {
   RUN_TEST(test_forms_oom_sweeps);
 #endif
   RUN_TEST(test_forms_exhaustive_branches);
+  RUN_TEST(test_forms_cleanup_and_rollback_regressions);
 }
 
 #endif /* !CFC_NO_SIGNALS */

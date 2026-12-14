@@ -21,17 +21,22 @@
 /* clang-format on */
 
 #ifdef CFC_TESTING
+static CFC_NO_DISCARD cfc_error_e pref_try_malloc_destroy(size_t sz,
+                                                          void **out_p) {
+  return cfc_malloc(sz, out_p);
+}
+
 static void *cdd_pref_hook_malloc(size_t sz) {
   void *p;
   cfc_error_e rc;
   p = NULL;
-  rc = cfc_malloc(sz, &p);
+  rc = pref_try_malloc_destroy(sz, &p);
   return (rc == CFC_OK) ? p : NULL;
 }
 
 static void cdd_pref_hook_free(void *p) {
   cfc_error_e rc;
-  rc = cfc_free_ptr(p);
+  rc = cfc_free(&p);
   if (rc != CFC_OK) {
     return;
   }
@@ -134,9 +139,10 @@ static CFC_NO_DISCARD cfc_error_e mock_wasm_set_cb(void *ctx,
   }
   rc = cfc_strcpy_s(st->key, sizeof(st->key), storage_key);
   if (rc != CFC_OK) {
+    cfc_error_e fr;
     old_raw = (void *)dup_s;
-    rc = cfc_free(&old_raw);
-    return CFC_ERR_OVERFLOW;
+    fr = cfc_free(&old_raw);
+    return (fr != CFC_OK) ? fr : rc;
   }
   old_raw = (void *)st->data;
   st->data = dup_s;
@@ -251,11 +257,17 @@ static CFC_NO_DISCARD cfc_error_e verify_all_types(const cfc_preferences_t *p) {
 
   bv = CFC_FALSE;
   rc = cfc_preferences_has_key(p, "k_str", &bv);
-  if (rc != CFC_OK || bv != CFC_TRUE) {
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  if (bv != CFC_TRUE) {
     return CFC_ERR_PARSE;
   }
   rc = cfc_preferences_has_key(p, "missing_key", &bv);
-  if (rc != CFC_OK || bv != CFC_FALSE) {
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  if (bv != CFC_FALSE) {
     return CFC_ERR_PARSE;
   }
 
@@ -267,7 +279,7 @@ static CFC_NO_DISCARD cfc_error_e verify_all_types(const cfc_preferences_t *p) {
   if (strcmp(sval, "hello updated") != 0) {
     raw = (void *)sval;
     rc = cfc_free(&raw);
-    return CFC_ERR_PARSE;
+    return (rc != CFC_OK) ? rc : CFC_ERR_PARSE;
   }
   raw = (void *)sval;
   rc = cfc_free(&raw);
@@ -277,29 +289,44 @@ static CFC_NO_DISCARD cfc_error_e verify_all_types(const cfc_preferences_t *p) {
 
   i32 = 0;
   rc = cfc_preferences_get_int32(p, "k_i32", &i32);
-  if (rc != CFC_OK || i32 != -123456) {
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  if (i32 != -123456) {
     return CFC_ERR_PARSE;
   }
 
   i64 = (int64_t)0;
   rc = cfc_preferences_get_int64(p, "k_i64_min", &i64);
-  if (rc != CFC_OK || i64 != min_i64) {
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  if (i64 != min_i64) {
     return CFC_ERR_PARSE;
   }
 
   f64 = 0.0;
   rc = cfc_preferences_get_float64(p, "k_f64", &f64);
-  if (rc != CFC_OK || f64 > -3.14159 || f64 < -3.14160) {
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  if (f64 > -3.14159 || f64 < -3.14160) {
     return CFC_ERR_PARSE;
   }
 
   bv = CFC_FALSE;
   rc = cfc_preferences_get_bool(p, "k_bool_t", &bv);
-  if (rc != CFC_OK || bv != CFC_TRUE) {
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  if (bv != CFC_TRUE) {
     return CFC_ERR_PARSE;
   }
   rc = cfc_preferences_get_bool(p, "k_bool_f", &bv);
-  if (rc != CFC_OK || bv != CFC_FALSE) {
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  if (bv != CFC_FALSE) {
     return CFC_ERR_PARSE;
   }
 
@@ -312,7 +339,7 @@ static CFC_NO_DISCARD cfc_error_e verify_all_types(const cfc_preferences_t *p) {
   if (blen != sizeof(bin_sample) ||
       memcmp(bdata, bin_sample, sizeof(bin_sample)) != 0) {
     rc = cfc_free(&bdata);
-    return CFC_ERR_PARSE;
+    return (rc != CFC_OK) ? rc : CFC_ERR_PARSE;
   }
   rc = cfc_free(&bdata);
   if (rc != CFC_OK) {
@@ -322,7 +349,10 @@ static CFC_NO_DISCARD cfc_error_e verify_all_types(const cfc_preferences_t *p) {
   bdata = NULL;
   blen = 99u;
   rc = cfc_preferences_get_binary(p, "k_bin_empty", &bdata, &blen);
-  if (rc != CFC_OK || bdata != NULL || blen != 0u) {
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  if (bdata != NULL || blen != 0u) {
     return CFC_ERR_PARSE;
   }
 
@@ -618,7 +648,7 @@ static CFC_NO_DISCARD cfc_error_e pref_fault_free_cb(void *ctx, void *p) {
   fail_free_ctx_t *fc;
   cfc_error_e rc;
   fc = (fail_free_ctx_t *)ctx;
-  rc = cfc_alloc_free_ptr(NULL, p);
+  rc = cfc_free(&p);
   if (fc != NULL && fc->free_err != CFC_OK) {
     return fc->free_err;
   }
@@ -921,12 +951,9 @@ TEST test_preferences_crypto_tamper_corrupt_io_and_guards(void) {
   ASSERT_EQ(CFC_ERR_NOMEM, cfc_preferences_get_secret(prefs, "tok", &out_s));
   g_orm_fail_countdown = -1;
   g_orm_free_err = C_ORM_ERROR_MEMORY;
+  ASSERT_EQ(CFC_ERR_NOMEM, cfc_preferences_set_secret(prefs, "tok2", "val"));
   ASSERT_EQ(CFC_ERR_NOMEM, cfc_preferences_get_secret(prefs, "tok", &out_s));
-  {
-    void *raw_pt;
-    raw_pt = (void *)out_s;
-    ASSERT_EQ(CFC_OK, cfc_free(&raw_pt));
-  }
+  ASSERT(out_s == NULL);
   g_orm_free_err = C_ORM_OK;
   ASSERT_EQ(C_ORM_OK, c_orm_reset_allocators());
 #endif
@@ -954,6 +981,21 @@ TEST test_preferences_crypto_tamper_corrupt_io_and_guards(void) {
   ASSERT_EQ(CFC_OK, cfc_preferences_get_binary(prefs, "b", &out_bin, &out_len));
   ASSERT_EQ(2u, out_len);
   ASSERT_EQ(CFC_OK, cfc_free(&out_bin));
+  ASSERT_EQ(CFC_OK, cfc_preferences_close(&prefs));
+
+  /* Duplicate JSON keys (including SECRET superseded by INT32) free/scrub old
+   */
+  ASSERT_EQ(CFC_OK,
+            write_raw_file(tamper_path,
+                           "{\"entries\":{\"dup\":{\"t\":7,\"v\":\"001122\"},"
+                           "\"dup\":{\"t\":2,\"v\":42}}}"));
+  ASSERT_EQ(CFC_OK, cfc_preferences_open(&cfg, &prefs));
+  {
+    int32_t dup_iv;
+    dup_iv = 0;
+    ASSERT_EQ(CFC_OK, cfc_preferences_get_int32(prefs, "dup", &dup_iv));
+    ASSERT_EQ(42, dup_iv);
+  }
   ASSERT_EQ(CFC_OK, cfc_preferences_close(&prefs));
 
   /* Corrupt JSON files rejected cleanly with CFC_ERR_PARSE */
@@ -1031,7 +1073,19 @@ TEST test_preferences_crypto_tamper_corrupt_io_and_guards(void) {
     ASSERT_EQ(cfs_errc_success, cfs_create_directory(&dp, &cec));
     ASSERT_EQ(CFC_ERR_IO, cfc_preferences_flush(prefs));
     ASSERT_EQ(CFC_ERR_IO, cfc_preferences_close(&prefs));
-    ASSERT_EQ(CFC_OK, cleanup_tmp_file_destroy(dir_conflict_tmp));
+    /* Failed flush automatically unlinked the orphaned .tmp file! */
+    {
+      FILE *tmp_chk;
+      tmp_chk = NULL;
+#if defined(_MSC_VER)
+      if (fopen_s(&tmp_chk, dir_conflict_tmp, "rb") != 0) {
+        tmp_chk = NULL;
+      }
+#else
+      tmp_chk = fopen(dir_conflict_tmp, "rb");
+#endif
+      ASSERT(tmp_chk == NULL);
+    }
     ASSERT_EQ(cfs_errc_success, cfs_remove(&dp, &cec));
     cfs_path_destroy(&dp);
   }
@@ -1193,6 +1247,15 @@ TEST test_preferences_crypto_tamper_corrupt_io_and_guards(void) {
   ASSERT_EQ(CFC_ERR_IO, cfc_preferences_set_int32(prefs, "b", 7));
   ASSERT_EQ(CFC_ERR_IO, cfc_preferences_set_binary(prefs, "c", scrub_buf, 2u));
   fctx.free_err = CFC_OK;
+  /* Verify swap-before-free kept entry "a" valid ("2") despite free_fn error */
+  out_s = NULL;
+  ASSERT_EQ(CFC_OK, cfc_preferences_get_string(prefs, "a", &out_s));
+  ASSERT_STR_EQ("2", out_s);
+  {
+    void *araw;
+    araw = (void *)out_s;
+    ASSERT_EQ(CFC_OK, bad_alloc.free_fn(bad_alloc.ctx, araw));
+  }
   ASSERT_EQ(CFC_OK, cfc_preferences_set_string(prefs, "d", "4"));
   ASSERT_EQ(CFC_OK, cfc_preferences_set_string(prefs, "e", "5"));
   fctx.free_err = CFC_ERR_IO;
@@ -1528,6 +1591,13 @@ TEST test_preferences_room_driver_faults(void) {
 /* ========================================================================== */
 
 static CFC_NO_DISCARD cfc_error_e
+test_prefs_close_destroy(cfc_preferences_t **p_ptr, cfc_error_e prev_err) {
+  cfc_error_e cr;
+  cr = cfc_preferences_close(p_ptr);
+  return (prev_err != CFC_OK) ? prev_err : cr;
+}
+
+static CFC_NO_DISCARD cfc_error_e
 run_prefs_oom_workload(const char *json_path) {
   static const unsigned char bdata[3] = {1u, 2u, 3u};
   cfc_preferences_config_t cfg;
@@ -1543,7 +1613,6 @@ run_prefs_oom_workload(const char *json_path) {
   int k;
   char knm[16];
   cfc_error_e rc;
-  cfc_error_e cr;
 
   memset(&cfg, 0, sizeof(cfg));
   cfg.backend = CFC_PREFS_BACKEND_CFS_JSON;
@@ -1558,10 +1627,12 @@ run_prefs_oom_workload(const char *json_path) {
 
   for (k = 0; k < 9; ++k) {
     rc = cfc_sprintf_s(knm, sizeof(knm), "k%d", k);
-    rc = (rc == CFC_OK) ? cfc_preferences_set_string(p, knm, "val") : rc;
     if (rc != CFC_OK) {
-      cr = cfc_preferences_close(&p);
-      return (rc != CFC_OK) ? rc : cr;
+      goto cleanup;
+    }
+    rc = cfc_preferences_set_string(p, knm, "val");
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
 #ifndef CFC_NO_SIGNALS
     if (k < 5) {
@@ -1571,8 +1642,7 @@ run_prefs_oom_workload(const char *json_path) {
       rc = cfc_preferences_observe_key(p, knm, def, CFC_SIGNAL_TYPE_STRING,
                                        &sig);
       if (rc != CFC_OK) {
-        cr = cfc_preferences_close(&p);
-        return (rc != CFC_OK) ? rc : cr;
+        goto cleanup;
       }
     }
 #endif
@@ -1584,65 +1654,91 @@ run_prefs_oom_workload(const char *json_path) {
   sig = NULL;
   rc = cfc_preferences_observe_key(p, "i32", def, CFC_SIGNAL_TYPE_INT32, &sig);
   if (rc != CFC_OK) {
-    cr = cfc_preferences_close(&p);
-    return (rc != CFC_OK) ? rc : cr;
+    goto cleanup;
   }
 #endif
   rc = cfc_preferences_set_binary(p, "bin", bdata, sizeof(bdata));
-  rc = (rc == CFC_OK)
-           ? cfc_preferences_set_binary(p, "k2", bdata, sizeof(bdata))
-           : rc;
-  rc = (rc == CFC_OK) ? cfc_preferences_set_int32(p, "i32", 7) : rc;
-  rc = (rc == CFC_OK) ? cfc_preferences_set_int64(p, "i64", (int64_t)-9) : rc;
-  rc = (rc == CFC_OK) ? cfc_preferences_set_float64(p, "f64", 2.5) : rc;
-  rc = (rc == CFC_OK) ? cfc_preferences_set_bool(p, "bl", CFC_TRUE) : rc;
-  rc = (rc == CFC_OK) ? cfc_preferences_set_secret(p, "sec", "my_tok") : rc;
-  rc = (rc == CFC_OK) ? cfc_preferences_set_string(p, "k0", "updated") : rc;
-  rc = (rc == CFC_OK) ? cfc_preferences_remove_key(p, "k1") : rc;
   if (rc != CFC_OK) {
-    cr = cfc_preferences_close(&p);
-    return (rc != CFC_OK) ? rc : cr;
+    goto cleanup;
+  }
+  rc = cfc_preferences_set_binary(p, "k2", bdata, sizeof(bdata));
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = cfc_preferences_set_int32(p, "i32", 7);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = cfc_preferences_set_int64(p, "i64", (int64_t)-9);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = cfc_preferences_set_float64(p, "f64", 2.5);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = cfc_preferences_set_bool(p, "bl", CFC_TRUE);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = cfc_preferences_set_secret(p, "sec", "my_tok");
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = cfc_preferences_set_string(p, "k0", "updated");
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = cfc_preferences_remove_key(p, "k1");
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 
   s = NULL;
   rc = cfc_preferences_get_string(p, "k0", &s);
   if (rc != CFC_OK) {
-    cr = cfc_preferences_close(&p);
-    return (rc != CFC_OK) ? rc : cr;
+    goto cleanup;
   }
   raw = (void *)s;
-  cr = cfc_free(&raw);
+  rc = cfc_free(&raw);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
 
   s = NULL;
-  rc = (cr == CFC_OK) ? cfc_preferences_get_secret(p, "sec", &s) : cr;
+  rc = cfc_preferences_get_secret(p, "sec", &s);
   if (rc != CFC_OK) {
-    cr = cfc_preferences_close(&p);
-    return (rc != CFC_OK) ? rc : cr;
+    goto cleanup;
   }
   raw = (void *)s;
-  cr = cfc_free(&raw);
+  rc = cfc_free(&raw);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
 
   b = NULL;
   blen = 0u;
-  rc = (cr == CFC_OK) ? cfc_preferences_get_binary(p, "bin", &b, &blen) : cr;
+  rc = cfc_preferences_get_binary(p, "bin", &b, &blen);
   if (rc != CFC_OK) {
-    cr = cfc_preferences_close(&p);
-    return (rc != CFC_OK) ? rc : cr;
+    goto cleanup;
   }
-  cr = cfc_free(&b);
-
-  rc = (cr == CFC_OK) ? cfc_preferences_flush(p) : cr;
+  rc = cfc_free(&b);
   if (rc != CFC_OK) {
-    cr = cfc_preferences_close(&p);
-    return (rc != CFC_OK) ? rc : cr;
+    goto cleanup;
+  }
+
+  rc = cfc_preferences_flush(p);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 
   rc = cfc_preferences_clear_all(p);
   if (rc != CFC_OK) {
-    cr = cfc_preferences_close(&p);
-    return (rc != CFC_OK) ? rc : cr;
+    goto cleanup;
   }
-  return cfc_preferences_close(&p);
+
+cleanup:
+  return test_prefs_close_destroy(&p, rc);
 }
 
 TEST test_preferences_oom_sweeps(void) {

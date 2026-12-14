@@ -45,6 +45,15 @@ CFC_NO_DISCARD cfc_error_e cfc_room_mutex_unlock_destroy(cfc_mutex_t *mutex,
   return cfc_room_err_acc_destroy(cfc_mutex_unlock(mutex), prev_err);
 }
 
+CFC_NO_DISCARD cfc_error_e cfc_room_stmt_fin_acc_destroy(c_orm_db_t *orm_db,
+                                                         c_orm_query_t *query,
+                                                         cfc_error_e prev_err) {
+  if (query == NULL) {
+    return prev_err;
+  }
+  return cfc_room_orm_acc_destroy(orm_db->vtable->finalize(query), prev_err);
+}
+
 CFC_NO_DISCARD cfc_error_e cfc_room_orm_err_ex(c_orm_error_t orm_err,
                                                cfc_error_e *scratch) {
   cfc_error_e rc;
@@ -167,7 +176,6 @@ CFC_NO_DISCARD cfc_error_e cfc_room_quote_ident(const char *ident,
 static CFC_NO_DISCARD cfc_error_e cfc_room_cfs_init_utf8(const char *utf8_path,
                                                          cfs_path *out_path) {
   cfs_errc cfs_rc;
-  cfc_error_e tmp;
 #if defined(CFS_OS_WINDOWS) && defined(CFS_UNICODE)
   cfs_size_t req;
   void *raw_w;
@@ -175,34 +183,37 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_cfs_init_utf8(const char *utf8_path,
   cfc_error_e rc;
 
   cfs_path_init(out_path);
+  raw_w = NULL;
   req = 0u;
   cfs_rc = cfs_utf8_to_utf16(utf8_path, NULL, 0u, &req);
   if (cfs_rc != cfs_errc_success) {
-    cfs_path_destroy(out_path);
-    return cfc_room_cfs_err_ex((int)cfs_rc, &tmp);
+    rc = cfc_room_cfs_acc_destroy((int)cfs_rc, CFC_OK);
+    goto cleanup;
   }
   rc = cfc_malloc(req * sizeof(wchar_t), &raw_w);
   if (rc != CFC_OK) {
-    cfs_path_destroy(out_path);
-    return rc;
+    goto cleanup;
   }
   wbuf = (wchar_t *)raw_w;
   cfs_rc = cfs_utf8_to_utf16(utf8_path, wbuf, req, NULL);
   if (cfs_rc != cfs_errc_success) {
-    cfs_path_destroy(out_path);
-    return cfc_room_free_acc_destroy(NULL, &raw_w,
-                                     cfc_room_cfs_err_ex((int)cfs_rc, &tmp));
+    rc = cfc_room_cfs_acc_destroy((int)cfs_rc, CFC_OK);
+    goto cleanup;
   }
   cfs_rc = cfs_path_init_str(out_path, wbuf);
   if (cfs_rc != cfs_errc_success) {
-    cfs_path_destroy(out_path);
-    return cfc_room_free_acc_destroy(NULL, &raw_w,
-                                     cfc_room_cfs_err_ex((int)cfs_rc, &tmp));
+    rc = cfc_room_cfs_acc_destroy((int)cfs_rc, CFC_OK);
+    goto cleanup;
   }
-  return cfc_free_ptr(raw_w);
+  return cfc_room_free_acc_destroy(NULL, &raw_w, CFC_OK);
+
+cleanup:
+  cfs_path_destroy(out_path);
+  return cfc_room_free_acc_destroy(NULL, &raw_w, rc);
 #else
   char *dup_path;
   cfc_error_e rc;
+  cfc_error_e tmp;
 
   cfs_path_init(out_path);
   dup_path = NULL;
@@ -273,7 +284,6 @@ static uint32_t cfc_room_calc_migration_version_num(const char *ver_str) {
 static CFC_NO_DISCARD cfc_error_e
 cfc_room_read_master_version(c_orm_db_t *orm_db, uint32_t *out_ver) {
   c_orm_error_t orm_rc;
-  c_orm_error_t fin_rc;
   c_orm_query_t *q;
   int has_row;
   int32_t val;
@@ -296,31 +306,24 @@ cfc_room_read_master_version(c_orm_db_t *orm_db, uint32_t *out_ver) {
   has_row = 0;
   orm_rc = orm_db->vtable->step(q, &has_row);
   if (orm_rc != C_ORM_OK) {
-    fin_rc = orm_db->vtable->finalize(q);
-    if (fin_rc != C_ORM_OK) {
-      return cfc_room_orm_err_ex(fin_rc, &tmp);
-    }
-    return cfc_room_orm_err_ex(orm_rc, &tmp);
+    goto cleanup;
   }
   if (has_row != 0) {
     val = 0;
     orm_rc = orm_db->vtable->get_int32(q, 0, &val);
     if (orm_rc != C_ORM_OK) {
-      fin_rc = orm_db->vtable->finalize(q);
-      if (fin_rc != C_ORM_OK) {
-        return cfc_room_orm_err_ex(fin_rc, &tmp);
-      }
-      return cfc_room_orm_err_ex(orm_rc, &tmp);
+      goto cleanup;
     }
     if (val > 0) {
       *out_ver = (uint32_t)val;
     }
   }
-  orm_rc = orm_db->vtable->finalize(q);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_room_orm_err_ex(orm_rc, &tmp);
-  }
-  return CFC_OK;
+  orm_rc = C_ORM_OK;
+
+cleanup:
+  return cfc_room_stmt_fin_acc_destroy(
+      orm_db, q,
+      (orm_rc == C_ORM_OK) ? CFC_OK : cfc_room_orm_acc_destroy(orm_rc, CFC_OK));
 }
 
 /**
@@ -364,17 +367,16 @@ cfc_room_write_master_version(c_orm_db_t *orm_db, uint32_t schema_version) {
 static CFC_NO_DISCARD cfc_error_e
 cfc_room_destructive_reset(cfc_room_db_t *db, const cfc_room_config_t *config,
                            const c_orm_migration_t *migs, size_t mig_count) {
-  c_orm_error_t orm_rc;
   cfc_error_e rc;
-  cfc_error_e tmp;
   size_t i;
   char quoted[256];
   char drop_sql[320];
 
   if (db->enable_foreign_keys == CFC_TRUE) {
-    orm_rc = c_orm_execute_raw(db->orm_db, "PRAGMA foreign_keys = OFF");
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_orm_err_ex(orm_rc, &tmp);
+    rc = cfc_room_orm_acc_destroy(
+        c_orm_execute_raw(db->orm_db, "PRAGMA foreign_keys = OFF"), CFC_OK);
+    if (rc != CFC_OK) {
+      return rc;
     }
   }
 
@@ -382,44 +384,49 @@ cfc_room_destructive_reset(cfc_room_db_t *db, const cfc_room_config_t *config,
     rc = cfc_room_quote_ident(config->registered_tables[i]->name, quoted,
                               sizeof(quoted));
     if (rc != CFC_OK) {
-      return rc;
+      goto cleanup;
     }
     cfc_room_calc_concat2("DROP TABLE IF EXISTS ", quoted, drop_sql);
-    orm_rc = c_orm_execute_raw(db->orm_db, drop_sql);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_orm_err_ex(orm_rc, &tmp);
+    rc = cfc_room_orm_acc_destroy(c_orm_execute_raw(db->orm_db, drop_sql),
+                                  CFC_OK);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
   }
 
-  orm_rc =
-      c_orm_execute_raw(db->orm_db, "DROP TABLE IF EXISTS _c_orm_migrations");
-  if (orm_rc != C_ORM_OK) {
-    return cfc_room_orm_err_ex(orm_rc, &tmp);
+  rc = cfc_room_orm_acc_destroy(
+      c_orm_execute_raw(db->orm_db, "DROP TABLE IF EXISTS _c_orm_migrations"),
+      CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 
   if (config->target_schema_ddl != NULL) {
-    orm_rc = c_orm_execute_raw(db->orm_db, config->target_schema_ddl);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_orm_err_ex(orm_rc, &tmp);
+    rc = cfc_room_orm_acc_destroy(
+        c_orm_execute_raw(db->orm_db, config->target_schema_ddl), CFC_OK);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
   } else if (mig_count > 0u) {
-    orm_rc = c_orm_migration_init_table(db->orm_db);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_orm_err_ex(orm_rc, &tmp);
+    rc = cfc_room_orm_acc_destroy(c_orm_migration_init_table(db->orm_db),
+                                  CFC_OK);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
-    orm_rc = c_orm_migrate_all(db->orm_db, migs, mig_count, NULL);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_orm_err_ex(orm_rc, &tmp);
+    rc = cfc_room_orm_acc_destroy(
+        c_orm_migrate_all(db->orm_db, migs, mig_count, NULL), CFC_OK);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
   }
+  rc = CFC_OK;
 
+cleanup:
   if (db->enable_foreign_keys == CFC_TRUE) {
-    orm_rc = c_orm_execute_raw(db->orm_db, "PRAGMA foreign_keys = ON");
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_orm_err_ex(orm_rc, &tmp);
-    }
+    return cfc_room_orm_acc_destroy(
+        c_orm_execute_raw(db->orm_db, "PRAGMA foreign_keys = ON"), rc);
   }
-  return CFC_OK;
+  return rc;
 }
 
 /**
@@ -501,11 +508,12 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_configure_and_migrate(
     migs = dir_migs;
   }
 
+  rc = CFC_OK;
   db_version = 0u;
   if (config->schema_version > 0u) {
     rc = cfc_room_read_master_version(db->orm_db, &db_version);
     if (rc != CFC_OK) {
-      return cfc_room_mig_dir_cleanup_destroy(dir_migs, mig_count, rc);
+      goto cleanup;
     }
   }
 
@@ -516,18 +524,19 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_configure_and_migrate(
              db_version < config->schema_version && mig_count == 0u) {
     needs_destructive = CFC_TRUE;
   } else if (mig_count > 0u) {
-    orm_rc = c_orm_migration_init_table(db->orm_db);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_mig_dir_cleanup_destroy(
-          dir_migs, mig_count, cfc_room_orm_err_ex(orm_rc, &tmp));
+    rc = cfc_room_orm_acc_destroy(c_orm_migration_init_table(db->orm_db),
+                                  CFC_OK);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
-    orm_rc = c_orm_migrate_all(db->orm_db, migs, mig_count, NULL);
-    if (orm_rc != C_ORM_OK) {
+    rc = cfc_room_orm_acc_destroy(
+        c_orm_migrate_all(db->orm_db, migs, mig_count, NULL), CFC_OK);
+    if (rc != CFC_OK) {
       if (config->fallback_to_destructive_migration == CFC_TRUE) {
         needs_destructive = CFC_TRUE;
+        rc = CFC_OK;
       } else {
-        return cfc_room_mig_dir_cleanup_destroy(
-            dir_migs, mig_count, cfc_room_orm_err_ex(orm_rc, &tmp));
+        goto cleanup;
       }
     } else if (config->schema_version > 0u && db_version > 0u &&
                db_version < config->schema_version) {
@@ -543,32 +552,33 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_configure_and_migrate(
       }
     }
   } else if (db_version == 0u && config->target_schema_ddl != NULL) {
-    orm_rc = c_orm_execute_raw(db->orm_db, config->target_schema_ddl);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_mig_dir_cleanup_destroy(
-          dir_migs, mig_count, cfc_room_orm_err_ex(orm_rc, &tmp));
+    rc = cfc_room_orm_acc_destroy(
+        c_orm_execute_raw(db->orm_db, config->target_schema_ddl), CFC_OK);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
   }
 
   if (needs_destructive == CFC_TRUE) {
     if (config->fallback_to_destructive_migration != CFC_TRUE) {
-      return cfc_room_mig_dir_cleanup_destroy(dir_migs, mig_count,
-                                              CFC_ERR_CONFLICT);
+      rc = CFC_ERR_CONFLICT;
+      goto cleanup;
     }
     rc = cfc_room_destructive_reset(db, config, migs, mig_count);
     if (rc != CFC_OK) {
-      return cfc_room_mig_dir_cleanup_destroy(dir_migs, mig_count, rc);
+      goto cleanup;
     }
   }
 
   if (config->schema_version > 0u && db_version != config->schema_version) {
     rc = cfc_room_write_master_version(db->orm_db, config->schema_version);
     if (rc != CFC_OK) {
-      return cfc_room_mig_dir_cleanup_destroy(dir_migs, mig_count, rc);
+      goto cleanup;
     }
   }
 
-  return cfc_room_mig_dir_cleanup_destroy(dir_migs, mig_count, CFC_OK);
+cleanup:
+  return cfc_room_mig_dir_cleanup_destroy(dir_migs, mig_count, rc);
 }
 
 /**
@@ -616,6 +626,21 @@ cfc_room_validate_config(const cfc_room_config_t *config) {
 }
 
 /**
+ * @brief Disconnects orm_db if vtable->disconnect is non-NULL and preserves
+ * prev_err.
+ * @param orm_db Non-NULL c_orm_db_t connection.
+ * @param prev_err Previously accumulated teardown error.
+ * @return prev_err if non-OK, otherwise mapped disconnect result.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_room_orm_disconnect_destroy(c_orm_db_t *orm_db, cfc_error_e prev_err) {
+  if (orm_db->vtable->disconnect == NULL) {
+    return prev_err;
+  }
+  return cfc_room_orm_acc_destroy(orm_db->vtable->disconnect(orm_db), prev_err);
+}
+
+/**
  * @brief Allocates and initializes a cfc_room_db_t around an active c_orm_db_t.
  * @param orm_db Non-NULL connected c_orm_db_t handle.
  * @param disconnect_on_fail Disconnect orm_db if initialization fails.
@@ -634,13 +659,12 @@ cfc_room_db_build(c_orm_db_t *orm_db, cfc_bool_e disconnect_on_fail,
 
   alloc = (config != NULL) ? config->allocator : NULL;
   sync_mode = (config != NULL) ? config->sync_mode : CFC_SYNC_SINGLE_THREADED;
+  raw = NULL;
+  db = NULL;
 
   rc = cfc_alloc_calloc(alloc, 1u, sizeof(cfc_room_db_t), &raw);
   if (rc != CFC_OK) {
-    if (disconnect_on_fail == CFC_TRUE) {
-      return cfc_room_orm_acc_destroy(orm_db->vtable->disconnect(orm_db), rc);
-    }
-    return rc;
+    goto cleanup;
   }
 
   db = (cfc_room_db_t *)raw;
@@ -661,25 +685,29 @@ cfc_room_db_build(c_orm_db_t *orm_db, cfc_bool_e disconnect_on_fail,
 
   rc = cfc_mutex_create(sync_mode, db->alloc, &db->mutex);
   if (rc != CFC_OK) {
-    if (disconnect_on_fail == CFC_TRUE) {
-      return cfc_room_free_acc_destroy(
-          alloc, &raw,
-          cfc_room_orm_acc_destroy(orm_db->vtable->disconnect(orm_db), rc));
-    }
-    return cfc_room_free_acc_destroy(alloc, &raw, rc);
+    db = NULL;
+    goto cleanup;
   }
 
   rc = cfc_room_configure_and_migrate(db, config);
   if (rc != CFC_OK) {
-    if (disconnect_on_fail == CFC_TRUE) {
-      return cfc_room_err_acc_destroy(cfc_room_db_close(&db), rc);
-    }
-    db->orm_db = NULL;
-    return cfc_room_err_acc_destroy(cfc_room_db_close(&db), rc);
+    goto cleanup;
   }
 
   *out_db = db;
   return CFC_OK;
+
+cleanup:
+  if (db != NULL) {
+    if (disconnect_on_fail == CFC_FALSE) {
+      db->orm_db = NULL;
+    }
+    return cfc_room_err_acc_destroy(cfc_room_db_close(&db), rc);
+  }
+  if (disconnect_on_fail == CFC_TRUE) {
+    rc = cfc_room_orm_disconnect_destroy(orm_db, rc);
+  }
+  return cfc_room_free_acc_destroy(alloc, &raw, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_db_open(const cfc_room_config_t *config,
@@ -736,21 +764,6 @@ CFC_NO_DISCARD cfc_error_e cfc_room_db_wrap_orm(c_orm_db_t *existing_orm_db,
   }
 
   return cfc_room_db_build(existing_orm_db, CFC_FALSE, config, out_db);
-}
-
-/**
- * @brief Disconnects orm_db if vtable->disconnect is non-NULL and preserves
- * prev_err.
- * @param orm_db Non-NULL c_orm_db_t connection.
- * @param prev_err Previously accumulated teardown error.
- * @return prev_err if non-OK, otherwise mapped disconnect result.
- */
-static CFC_NO_DISCARD cfc_error_e
-cfc_room_orm_disconnect_destroy(c_orm_db_t *orm_db, cfc_error_e prev_err) {
-  if (orm_db->vtable->disconnect == NULL) {
-    return prev_err;
-  }
-  return cfc_room_orm_acc_destroy(orm_db->vtable->disconnect(orm_db), prev_err);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_db_close(cfc_room_db_t **db) {
@@ -894,16 +907,18 @@ CFC_NO_DISCARD cfc_error_e cfc_room_db_begin_transaction(cfc_room_db_t *db) {
 
   rc = cfc_room_invalidation_tx_push(db, db->tx_depth + 1u);
   if (rc != CFC_OK) {
-    return cfc_room_mutex_unlock_destroy(db->mutex, rc);
+    goto cleanup;
   }
 
   rc = cfc_room_orm_begin_depth(db->orm_db, db->tx_depth);
   if (rc != CFC_OK) {
-    return cfc_room_mutex_unlock_destroy(db->mutex, rc);
+    goto cleanup;
   }
 
   db->tx_depth += 1u;
-  return cfc_mutex_unlock(db->mutex);
+
+cleanup:
+  return cfc_room_mutex_unlock_destroy(db->mutex, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_db_commit_transaction(cfc_room_db_t *db) {
@@ -918,30 +933,59 @@ CFC_NO_DISCARD cfc_error_e cfc_room_db_commit_transaction(cfc_room_db_t *db) {
     return rc;
   }
   if (db->tx_depth == 0u) {
-    return cfc_room_mutex_unlock_destroy(db->mutex, CFC_ERR_EMPTY_STACK);
+    rc = CFC_ERR_EMPTY_STACK;
+    goto cleanup;
   }
 
   prev_depth = db->tx_depth;
   rc = cfc_room_orm_commit_depth(db->orm_db, prev_depth);
   if (rc != CFC_OK) {
-    return cfc_room_mutex_unlock_destroy(db->mutex, rc);
+    goto cleanup;
   }
 
   db->tx_depth = prev_depth - 1u;
+  if (prev_depth > 1u) {
+    rc = cfc_room_invalidation_tx_merge_locked_destroy(db, prev_depth);
+    goto cleanup;
+  }
   rc = cfc_mutex_unlock(db->mutex);
   if (rc != CFC_OK) {
     return rc;
   }
 
-  return cfc_room_invalidation_tx_commit(db, prev_depth);
+  return cfc_room_invalidation_tx_commit(db);
+
+cleanup:
+  return cfc_room_mutex_unlock_destroy(db->mutex, rc);
+}
+
+/**
+ * @brief Executes SQLite `ROLLBACK` or `ROLLBACK TO SAVEPOINT` + `RELEASE` for
+ * `prev_depth`.
+ * @param orm_db Non-NULL `c_orm_db_t` connection.
+ * @param prev_depth Current transaction depth (`>= 1`).
+ * @return `CFC_OK` on success, or mapped `c-orm` error.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_room_orm_rollback_depth(c_orm_db_t *orm_db, size_t prev_depth) {
+  c_orm_error_t orm_rc;
+  cfc_error_e tmp;
+  char sp_name[64];
+
+  if (prev_depth == 1u) {
+    return cfc_room_orm_err_ex(c_orm_transaction_rollback(orm_db), &tmp);
+  }
+  cfc_room_calc_u64_prefix("cfc_sp_", (uint64_t)(prev_depth - 1u), sp_name);
+  orm_rc = c_orm_savepoint_rollback(orm_db, sp_name);
+  if (orm_rc != C_ORM_OK) {
+    return cfc_room_orm_err_ex(orm_rc, &tmp);
+  }
+  return cfc_room_orm_err_ex(c_orm_savepoint_release(orm_db, sp_name), &tmp);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_db_rollback_transaction(cfc_room_db_t *db) {
   cfc_error_e rc;
-  c_orm_error_t orm_rc;
-  cfc_error_e tmp;
   size_t prev_depth;
-  char sp_name[64];
 
   if (db == NULL) {
     return CFC_ERR_INVAL;
@@ -951,51 +995,57 @@ CFC_NO_DISCARD cfc_error_e cfc_room_db_rollback_transaction(cfc_room_db_t *db) {
     return rc;
   }
   if (db->tx_depth == 0u) {
-    return cfc_room_mutex_unlock_destroy(db->mutex, CFC_ERR_EMPTY_STACK);
+    rc = CFC_ERR_EMPTY_STACK;
+    goto cleanup;
   }
 
   prev_depth = db->tx_depth;
-  if (prev_depth == 1u) {
-    orm_rc = c_orm_transaction_rollback(db->orm_db);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_mutex_unlock_destroy(db->mutex,
-                                           cfc_room_orm_err_ex(orm_rc, &tmp));
-    }
-  } else {
-    cfc_room_calc_u64_prefix("cfc_sp_", (uint64_t)(prev_depth - 1u), sp_name);
-    orm_rc = c_orm_savepoint_rollback(db->orm_db, sp_name);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_mutex_unlock_destroy(db->mutex,
-                                           cfc_room_orm_err_ex(orm_rc, &tmp));
-    }
-    orm_rc = c_orm_savepoint_release(db->orm_db, sp_name);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_mutex_unlock_destroy(db->mutex,
-                                           cfc_room_orm_err_ex(orm_rc, &tmp));
-    }
+  rc = cfc_room_orm_rollback_depth(db->orm_db, prev_depth);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 
   db->tx_depth = prev_depth - 1u;
-  return cfc_room_mutex_unlock_destroy(
-      db->mutex, cfc_room_invalidation_tx_rollback(db, prev_depth));
+  rc = cfc_room_invalidation_tx_rollback_destroy(db, prev_depth);
+
+cleanup:
+  return cfc_room_mutex_unlock_destroy(db->mutex, rc);
+}
+
+CFC_NO_DISCARD cfc_error_e cfc_room_tx_rollback_acc_destroy(
+    cfc_room_db_t *db, size_t base_depth, cfc_error_e prev_err) {
+  if (db->tx_depth > base_depth) {
+    return cfc_room_err_acc_destroy(cfc_room_db_rollback_transaction(db),
+                                    prev_err);
+  }
+  return prev_err;
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_db_run_in_transaction(
     cfc_room_db_t *db, cfc_room_tx_fn tx_callback_fn, void *userdata) {
+  size_t base_depth;
   cfc_error_e rc;
 
   if (db == NULL || tx_callback_fn == NULL) {
     return CFC_ERR_INVAL;
   }
+  base_depth = db->tx_depth;
   rc = cfc_room_db_begin_transaction(db);
   if (rc != CFC_OK) {
     return rc;
   }
   rc = tx_callback_fn(db, userdata);
   if (rc != CFC_OK) {
-    return cfc_room_err_acc_destroy(cfc_room_db_rollback_transaction(db), rc);
+    goto cleanup;
   }
-  return cfc_room_db_commit_transaction(db);
+  rc = cfc_room_db_commit_transaction(db);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  return CFC_OK;
+
+cleanup:
+  return cfc_room_tx_rollback_acc_destroy(db, base_depth, rc);
 }
 
 /**
@@ -1010,7 +1060,6 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_exec_one_str_param(
     c_orm_db_t *orm_db, const char *sql, const char *arg1) {
   c_orm_query_t *q;
   c_orm_error_t orm_rc;
-  c_orm_error_t fin_rc;
   int has_row;
   cfc_error_e tmp;
 
@@ -1021,23 +1070,19 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_exec_one_str_param(
   }
   orm_rc = orm_db->vtable->bind_string(q, 1, arg1);
   if (orm_rc != C_ORM_OK) {
-    fin_rc = orm_db->vtable->finalize(q);
-    if (fin_rc != C_ORM_OK) {
-      return cfc_room_orm_err_ex(fin_rc, &tmp);
-    }
-    return cfc_room_orm_err_ex(orm_rc, &tmp);
+    goto cleanup;
   }
   has_row = 0;
   orm_rc = orm_db->vtable->step(q, &has_row);
   if (orm_rc != C_ORM_OK) {
-    return cfc_room_orm_acc_destroy(orm_db->vtable->finalize(q),
-                                    cfc_room_orm_err_ex(orm_rc, &tmp));
+    goto cleanup;
   }
-  fin_rc = orm_db->vtable->finalize(q);
-  if (fin_rc != C_ORM_OK) {
-    return cfc_room_orm_err_ex(fin_rc, &tmp);
-  }
-  return CFC_OK;
+  orm_rc = C_ORM_OK;
+
+cleanup:
+  return cfc_room_stmt_fin_acc_destroy(
+      orm_db, q,
+      (orm_rc == C_ORM_OK) ? CFC_OK : cfc_room_orm_acc_destroy(orm_rc, CFC_OK));
 }
 
 /**
@@ -1056,14 +1101,24 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_cfs_exists_destroy(
                                   prev_err);
 }
 
+/**
+ * @brief Removes `cpath` via `cfs_remove` and maps any failure into `prev_err`.
+ * @param cpath Non-NULL initialized `cfs_path`.
+ * @param prev_err Previously accumulated error.
+ * @return `prev_err` if non-OK, otherwise mapped `cfs_remove` result.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_room_cfs_remove_destroy(const cfs_path *cpath, cfc_error_e prev_err) {
+  cfs_error_code ec;
+  memset(&ec, 0, sizeof(ec));
+  return cfc_room_cfs_acc_destroy((int)cfs_remove(cpath, &ec), prev_err);
+}
+
 CFC_NO_DISCARD cfc_error_e cfc_room_db_export_file(cfc_room_db_t *db,
                                                    const char *dest_path) {
   cfs_path cpath;
-  cfs_error_code ec;
-  cfs_errc cfs_rc;
   cfs_bool exists;
   cfc_error_e rc;
-  cfc_error_e tmp;
 
   if (db == NULL || dest_path == NULL || dest_path[0] == '\0') {
     return CFC_ERR_INVAL;
@@ -1080,17 +1135,14 @@ CFC_NO_DISCARD cfc_error_e cfc_room_db_export_file(cfc_room_db_t *db,
   exists = cfs_false;
   rc = cfc_room_cfs_exists_destroy(&cpath, &exists, CFC_OK);
   if (exists != cfs_false) {
-    memset(&ec, 0, sizeof(ec));
-    cfs_rc = cfs_remove(&cpath, &ec);
-    if (cfs_rc != cfs_errc_success) {
-      return cfc_room_cfs_destroy_utf8_destroy(
-          &cpath, cfc_room_cfs_err_ex((int)cfs_rc, &tmp));
-    }
+    rc = cfc_room_cfs_remove_destroy(&cpath, rc);
   }
   rc = cfc_room_cfs_destroy_utf8_destroy(&cpath, rc);
+  if (rc != CFC_OK) {
+    return rc;
+  }
 
-  return cfc_room_err_acc_destroy(
-      cfc_room_exec_one_str_param(db->orm_db, "VACUUM INTO ?", dest_path), rc);
+  return cfc_room_exec_one_str_param(db->orm_db, "VACUUM INTO ?", dest_path);
 }
 
 /**
@@ -1122,32 +1174,14 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_schema_items_cleanup_destroy(
 }
 
 /**
- * @brief Finalizes an active schema query, frees partial items, and preserves
- * prev_err.
+ * @brief Queries `sqlite_master` schema items (`table` / `view` definitions)
+ * into a heap-allocated array.
  * @param db Non-NULL Room database handle.
- * @param q Active query handle to finalize.
- * @param items Partial items array (may be NULL).
- * @param count Number of initialized entries in items[].
- * @param prev_err Triggering error code.
- * @return Earliest error encountered.
- */
-static CFC_NO_DISCARD cfc_error_e cfc_room_collect_abort_destroy(
-    cfc_room_db_t *db, c_orm_query_t *q, cfc_room_schema_item_t *items,
-    size_t count, cfc_error_e prev_err) {
-  return cfc_room_schema_items_cleanup_destroy(
-      db->alloc, items, count,
-      cfc_room_orm_acc_destroy(db->orm_db->vtable->finalize(q), prev_err));
-}
-
-/**
- * @brief Collects (type, name, optional sql) rows from sqlite_master into a
- * heap array and finalizes the query before returning.
- * @param db Non-NULL Room database handle.
- * @param query_sql SELECT query returning (type, name[, sql]).
- * @param has_sql_col CFC_TRUE to read column 2 as sql DDL.
- * @param out_items Output pointer receiving allocated items array (or NULL).
- * @param out_count Output pointer receiving item count.
- * @return CFC_OK on success, or percolated error.
+ * @param query_sql `SELECT` query returning `(type, name[, sql])`.
+ * @param has_sql_col `CFC_TRUE` when column 2 (`sql`) is present and copied.
+ * @param out_items Non-NULL output receiving allocated schema item array.
+ * @param out_count Non-NULL output receiving item count.
+ * @return `CFC_OK` on success, or percolated driver/allocation error.
  */
 static CFC_NO_DISCARD cfc_error_e cfc_room_collect_schema_items(
     cfc_room_db_t *db, const char *query_sql, cfc_bool_e has_sql_col,
@@ -1180,10 +1214,10 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_collect_schema_items(
 
   for (;;) {
     has_row = 0;
-    orm_rc = db->orm_db->vtable->step(q, &has_row);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_collect_abort_destroy(db, q, items, count,
-                                            cfc_room_orm_err_ex(orm_rc, &tmp));
+    rc =
+        cfc_room_orm_acc_destroy(db->orm_db->vtable->step(q, &has_row), CFC_OK);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
     if (has_row == 0) {
       break;
@@ -1194,66 +1228,62 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_collect_schema_items(
       rc = cfc_alloc_realloc(
           db->alloc, items, new_cap * sizeof(cfc_room_schema_item_t), &new_raw);
       if (rc != CFC_OK) {
-        cfc_error_e clean_rc;
-        clean_rc = cfc_room_collect_abort_destroy(db, q, items, count, rc);
-        return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+        goto cleanup;
       }
       items = (cfc_room_schema_item_t *)new_raw;
       cap = new_cap;
     }
 
     memset(&items[count], 0, sizeof(cfc_room_schema_item_t));
+    count += 1u;
     col_type = NULL;
     col_name = NULL;
-    orm_rc = db->orm_db->vtable->get_string(q, 0, &col_type);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_collect_abort_destroy(db, q, items, count,
-                                            cfc_room_orm_err_ex(orm_rc, &tmp));
+    rc = cfc_room_orm_acc_destroy(
+        db->orm_db->vtable->get_string(q, 0, &col_type), CFC_OK);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
-    orm_rc = db->orm_db->vtable->get_string(q, 1, &col_name);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_collect_abort_destroy(db, q, items, count,
-                                            cfc_room_orm_err_ex(orm_rc, &tmp));
+    rc = cfc_room_orm_acc_destroy(
+        db->orm_db->vtable->get_string(q, 1, &col_name), CFC_OK);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
 
-    rc = cfc_strdup(db->alloc, col_type, &items[count].type);
+    rc = cfc_strdup(db->alloc, col_type, &items[count - 1u].type);
     if (rc != CFC_OK) {
-      cfc_error_e clean_rc;
-      clean_rc = cfc_room_collect_abort_destroy(db, q, items, count + 1u, rc);
-      return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+      goto cleanup;
     }
-    rc = cfc_strdup(db->alloc, col_name, &items[count].name);
+    rc = cfc_strdup(db->alloc, col_name, &items[count - 1u].name);
     if (rc != CFC_OK) {
-      cfc_error_e clean_rc;
-      clean_rc = cfc_room_collect_abort_destroy(db, q, items, count + 1u, rc);
-      return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+      goto cleanup;
     }
     if (has_sql_col == CFC_TRUE) {
       col_sql = NULL;
-      orm_rc = db->orm_db->vtable->get_string(q, 2, &col_sql);
-      if (orm_rc != C_ORM_OK) {
-        return cfc_room_collect_abort_destroy(
-            db, q, items, count + 1u, cfc_room_orm_err_ex(orm_rc, &tmp));
-      }
-      rc = cfc_strdup(db->alloc, col_sql, &items[count].sql);
+      rc = cfc_room_orm_acc_destroy(
+          db->orm_db->vtable->get_string(q, 2, &col_sql), CFC_OK);
       if (rc != CFC_OK) {
-        cfc_error_e clean_rc;
-        clean_rc = cfc_room_collect_abort_destroy(db, q, items, count + 1u, rc);
-        return (cfc_error_e)((int)rc + ((int)clean_rc - (int)rc));
+        goto cleanup;
+      }
+      rc = cfc_strdup(db->alloc, col_sql, &items[count - 1u].sql);
+      if (rc != CFC_OK) {
+        goto cleanup;
       }
     }
-    count += 1u;
   }
 
-  orm_rc = db->orm_db->vtable->finalize(q);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_room_schema_items_cleanup_destroy(
-        db->alloc, items, count, cfc_room_orm_err_ex(orm_rc, &tmp));
+  rc = cfc_room_stmt_fin_acc_destroy(db->orm_db, q, CFC_OK);
+  q = NULL;
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 
   *out_items = items;
   *out_count = count;
   return CFC_OK;
+
+cleanup:
+  rc = cfc_room_stmt_fin_acc_destroy(db->orm_db, q, rc);
+  return cfc_room_schema_items_cleanup_destroy(db->alloc, items, count, rc);
 }
 
 /**
@@ -1269,15 +1299,17 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_exec_raw_acc_destroy(
 }
 
 /**
- * @brief Detaches _cfc_import_src and restores foreign_keys if enabled,
- * preserving prev_err.
+ * @brief Detaches `_cfc_import_src` and restores `PRAGMA foreign_keys = ON` if
+ * disabled, preserving `prev_err`.
  * @param db Non-NULL Room database handle.
- * @param is_attached Whether _cfc_import_src is currently attached.
+ * @param is_attached Whether `_cfc_import_src` is currently attached.
+ * @param fk_disabled Whether `PRAGMA foreign_keys = OFF` was applied.
  * @param prev_err Accumulated error code.
- * @return Earliest error encountered, or CFC_OK.
+ * @return Earliest error encountered, or `CFC_OK`.
  */
-static CFC_NO_DISCARD cfc_error_e cfc_room_import_epilogue_destroy(
-    cfc_room_db_t *db, cfc_bool_e is_attached, cfc_error_e prev_err) {
+static CFC_NO_DISCARD cfc_error_e
+cfc_room_import_epilogue_destroy(cfc_room_db_t *db, cfc_bool_e is_attached,
+                                 cfc_bool_e fk_disabled, cfc_error_e prev_err) {
   cfc_error_e err;
 
   err = prev_err;
@@ -1285,7 +1317,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_import_epilogue_destroy(
     err = cfc_room_exec_raw_acc_destroy(db->orm_db,
                                         "DETACH DATABASE _cfc_import_src", err);
   }
-  if (db->enable_foreign_keys == CFC_TRUE) {
+  if (fk_disabled == CFC_TRUE) {
     err = cfc_room_exec_raw_acc_destroy(db->orm_db, "PRAGMA foreign_keys = ON",
                                         err);
   }
@@ -1296,13 +1328,14 @@ CFC_NO_DISCARD cfc_error_e cfc_room_db_import_file(cfc_room_db_t *db,
                                                    const char *src_path) {
   cfs_path cpath;
   cfs_bool exists;
-  c_orm_error_t orm_rc;
   cfc_error_e rc;
-  cfc_error_e tmp;
   cfc_room_schema_item_t *existing_items;
   size_t existing_count;
   cfc_room_schema_item_t *src_items;
   size_t src_count;
+  cfc_bool_e fk_disabled;
+  cfc_bool_e is_attached;
+  cfc_bool_e in_tx;
   size_t i;
   char quoted[256];
   char stmt_sql[640];
@@ -1325,15 +1358,23 @@ CFC_NO_DISCARD cfc_error_e cfc_room_db_import_file(cfc_room_db_t *db,
     return cfc_room_err_acc_destroy(CFC_ERR_NOT_FOUND, rc);
   }
 
-  if (db->enable_foreign_keys == CFC_TRUE) {
-    orm_rc = c_orm_execute_raw(db->orm_db, "PRAGMA foreign_keys = OFF");
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_orm_err_ex(orm_rc, &tmp);
-    }
-  }
-
   existing_items = NULL;
   existing_count = 0u;
+  src_items = NULL;
+  src_count = 0u;
+  fk_disabled = CFC_FALSE;
+  is_attached = CFC_FALSE;
+  in_tx = CFC_FALSE;
+
+  if (db->enable_foreign_keys == CFC_TRUE) {
+    rc = cfc_room_exec_raw_acc_destroy(db->orm_db, "PRAGMA foreign_keys = OFF",
+                                       CFC_OK);
+    if (rc != CFC_OK) {
+      goto cleanup;
+    }
+    fk_disabled = CFC_TRUE;
+  }
+
   rc = cfc_room_collect_schema_items(
       db,
       "SELECT type, name FROM main.sqlite_master "
@@ -1341,44 +1382,16 @@ CFC_NO_DISCARD cfc_error_e cfc_room_db_import_file(cfc_room_db_t *db,
       "ORDER BY CASE type WHEN 'view' THEN 1 ELSE 2 END",
       CFC_FALSE, &existing_items, &existing_count);
   if (rc != CFC_OK) {
-    return cfc_room_import_epilogue_destroy(db, CFC_FALSE, rc);
+    goto cleanup;
   }
 
-  for (i = 0u; i < existing_count; ++i) {
-    rc = cfc_room_quote_ident(existing_items[i].name, quoted, sizeof(quoted));
-    if (rc != CFC_OK) {
-      return cfc_room_import_epilogue_destroy(
-          db, CFC_FALSE,
-          cfc_room_schema_items_cleanup_destroy(db->alloc, existing_items,
-                                                existing_count, rc));
-    }
-    if (strcmp(existing_items[i].type, "view") == 0) {
-      cfc_room_calc_concat2("DROP VIEW IF EXISTS ", quoted, stmt_sql);
-    } else {
-      cfc_room_calc_concat2("DROP TABLE IF EXISTS ", quoted, stmt_sql);
-    }
-    orm_rc = c_orm_execute_raw(db->orm_db, stmt_sql);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_import_epilogue_destroy(
-          db, CFC_FALSE,
-          cfc_room_schema_items_cleanup_destroy(
-              db->alloc, existing_items, existing_count,
-              cfc_room_orm_err_ex(orm_rc, &tmp)));
-    }
-  }
-  rc = cfc_room_schema_items_cleanup_destroy(db->alloc, existing_items,
-                                             existing_count, CFC_OK);
-
-  rc = cfc_room_err_acc_destroy(
-      cfc_room_exec_one_str_param(
-          db->orm_db, "ATTACH DATABASE ? AS _cfc_import_src", src_path),
-      rc);
+  rc = cfc_room_exec_one_str_param(
+      db->orm_db, "ATTACH DATABASE ? AS _cfc_import_src", src_path);
   if (rc != CFC_OK) {
-    return cfc_room_import_epilogue_destroy(db, CFC_FALSE, rc);
+    goto cleanup;
   }
+  is_attached = CFC_TRUE;
 
-  src_items = NULL;
-  src_count = 0u;
   rc = cfc_room_collect_schema_items(
       db,
       "SELECT type, name, sql FROM _cfc_import_src.sqlite_master "
@@ -1386,48 +1399,70 @@ CFC_NO_DISCARD cfc_error_e cfc_room_db_import_file(cfc_room_db_t *db,
       "ORDER BY CASE type WHEN 'table' THEN 1 WHEN 'index' THEN 2 ELSE 3 END",
       CFC_TRUE, &src_items, &src_count);
   if (rc != CFC_OK) {
-    return cfc_room_import_epilogue_destroy(db, CFC_TRUE, rc);
+    goto cleanup;
+  }
+
+  rc = cfc_room_exec_raw_acc_destroy(db->orm_db, "BEGIN TRANSACTION", CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  in_tx = CFC_TRUE;
+
+  for (i = 0u; i < existing_count; ++i) {
+    rc = cfc_room_quote_ident(existing_items[i].name, quoted, sizeof(quoted));
+    if (rc != CFC_OK) {
+      goto cleanup;
+    }
+    if (strcmp(existing_items[i].type, "view") == 0) {
+      cfc_room_calc_concat2("DROP VIEW IF EXISTS ", quoted, stmt_sql);
+    } else {
+      cfc_room_calc_concat2("DROP TABLE IF EXISTS ", quoted, stmt_sql);
+    }
+    rc = cfc_room_exec_raw_acc_destroy(db->orm_db, stmt_sql, CFC_OK);
+    if (rc != CFC_OK) {
+      goto cleanup;
+    }
   }
 
   for (i = 0u; i < src_count; ++i) {
-    orm_rc = c_orm_execute_raw(db->orm_db, src_items[i].sql);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_room_import_epilogue_destroy(
-          db, CFC_TRUE,
-          cfc_room_schema_items_cleanup_destroy(
-              db->alloc, src_items, src_count,
-              cfc_room_orm_err_ex(orm_rc, &tmp)));
+    rc = cfc_room_exec_raw_acc_destroy(db->orm_db, src_items[i].sql, CFC_OK);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
     if (strcmp(src_items[i].type, "table") == 0) {
       char prefix_part[320];
       rc = cfc_room_quote_ident(src_items[i].name, quoted, sizeof(quoted));
       if (rc != CFC_OK) {
-        return cfc_room_import_epilogue_destroy(
-            db, CFC_TRUE,
-            cfc_room_schema_items_cleanup_destroy(db->alloc, src_items,
-                                                  src_count, rc));
+        goto cleanup;
       }
       cfc_room_calc_concat2("INSERT INTO main.", quoted, prefix_part);
       cfc_room_calc_concat2(prefix_part, " SELECT * FROM _cfc_import_src.",
                             stmt_sql);
       cfc_room_calc_concat2(stmt_sql, quoted, prefix_part);
-      orm_rc = c_orm_execute_raw(db->orm_db, prefix_part);
-      if (orm_rc != C_ORM_OK) {
-        return cfc_room_import_epilogue_destroy(
-            db, CFC_TRUE,
-            cfc_room_schema_items_cleanup_destroy(
-                db->alloc, src_items, src_count,
-                cfc_room_orm_err_ex(orm_rc, &tmp)));
+      rc = cfc_room_exec_raw_acc_destroy(db->orm_db, prefix_part, CFC_OK);
+      if (rc != CFC_OK) {
+        goto cleanup;
       }
     }
   }
 
+  rc = cfc_room_exec_raw_acc_destroy(db->orm_db, "COMMIT", CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  in_tx = CFC_FALSE;
+
+cleanup:
   rc = cfc_room_schema_items_cleanup_destroy(db->alloc, src_items, src_count,
-                                             CFC_OK);
-  rc = cfc_room_import_epilogue_destroy(db, CFC_TRUE, rc);
+                                             rc);
+  rc = cfc_room_schema_items_cleanup_destroy(db->alloc, existing_items,
+                                             existing_count, rc);
+  if (in_tx == CFC_TRUE) {
+    rc = cfc_room_exec_raw_acc_destroy(db->orm_db, "ROLLBACK", rc);
+  }
+  rc = cfc_room_import_epilogue_destroy(db, is_attached, fk_disabled, rc);
   if (rc != CFC_OK) {
     return rc;
   }
-
   return cfc_room_invalidation_notify_all(db);
 }

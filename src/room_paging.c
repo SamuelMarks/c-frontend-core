@@ -50,8 +50,14 @@ typedef struct cfc_rp_param {
  * @brief Concrete Room DAO paging bridge instance.
  */
 struct cfc_room_paging {
-  /** @brief Underlying metadata-driven Room DAO handle (non-NULL). */
+  /** @brief Underlying metadata-driven Room DAO handle (NULL after DAO detach).
+   */
   cfc_room_dao_t *dao;
+  /** @brief Cached entity table metadata descriptor (valid even after DAO
+   * destroy). */
+  const c_orm_table_meta_t *meta;
+  /** @brief Next paging bridge attached to `dao->paging_head`. */
+  struct cfc_room_paging *next_on_dao;
   /** @brief Copy of custom allocator vtable when `alloc != NULL`. */
   cfc_allocator_t custom_alloc;
   /** @brief Active allocator pointer (`&custom_alloc` or `NULL` for default).
@@ -69,16 +75,22 @@ struct cfc_room_paging {
 };
 
 /**
- * @brief Finalizes a `c_orm_query_t *` prepared statement while preserving
- * `prev_err`.
+ * @brief Finalizes `*query_ptr` (when non-NULL), clears `*query_ptr = NULL`,
+ * and preserves `prev_err`.
  * @param orm_db Non-NULL `c-orm` database connection.
- * @param query Non-NULL prepared statement handle.
+ * @param query_ptr Non-NULL address of prepared statement handle pointer.
  * @param prev_err Previously accumulated error.
  * @return Earliest error encountered, or `CFC_OK`.
  */
 static CFC_NO_DISCARD cfc_error_e cfc_rp_stmt_fin_destroy(
-    c_orm_db_t *orm_db, c_orm_query_t *query, cfc_error_e prev_err) {
-  return cfc_room_orm_acc_destroy(orm_db->vtable->finalize(query), prev_err);
+    c_orm_db_t *orm_db, c_orm_query_t **query_ptr, cfc_error_e prev_err) {
+  c_orm_query_t *q;
+  if (*query_ptr != NULL) {
+    q = *query_ptr;
+    *query_ptr = NULL;
+    return cfc_room_orm_acc_destroy(orm_db->vtable->finalize(q), prev_err);
+  }
+  return prev_err;
 }
 
 /**
@@ -309,9 +321,9 @@ static CFC_NO_DISCARD cfc_error_e cfc_rp_prepare_params(
 
   for (i = 0u; i < num_filters; ++i) {
     col = NULL;
-    rc = cfc_rp_validate_column(paging->dao->meta, filters[i].column_id, &col);
+    rc = cfc_rp_validate_column(paging->meta, filters[i].column_id, &col);
     if (rc != CFC_OK) {
-      return cfc_rp_params_destroy(paging->alloc, &arr, i, rc);
+      goto cleanup;
     }
     arr[i].col_name = col->name;
     arr[i].op = filters[i].op;
@@ -322,7 +334,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_rp_prepare_params(
       pat_raw = NULL;
       rc = cfc_alloc_malloc(paging->alloc, qlen + 3u, &pat_raw);
       if (rc != CFC_OK) {
-        return cfc_rp_params_destroy(paging->alloc, &arr, i, rc);
+        goto cleanup;
       }
       pat = (char *)pat_raw;
       if (filters[i].op == CFC_FILTER_CONTAINS) {
@@ -346,14 +358,14 @@ static CFC_NO_DISCARD cfc_error_e cfc_rp_prepare_params(
                                                            : CFC_FALSE,
                             &arr[i].i64_val);
       if (rc != CFC_OK) {
-        return cfc_rp_params_destroy(paging->alloc, &arr, i, rc);
+        goto cleanup;
       }
     } else if (col->type == C_ORM_TYPE_FLOAT ||
                col->type == C_ORM_TYPE_DOUBLE) {
       arr[i].kind = CFC_RP_PARAM_F64;
       rc = cfc_rp_parse_f64(filters[i].query, &arr[i].f64_val);
       if (rc != CFC_OK) {
-        return cfc_rp_params_destroy(paging->alloc, &arr, i, rc);
+        goto cleanup;
       }
     } else {
       arr[i].kind = CFC_RP_PARAM_STR;
@@ -363,6 +375,9 @@ static CFC_NO_DISCARD cfc_error_e cfc_rp_prepare_params(
 
   *out_params = arr;
   return CFC_OK;
+
+cleanup:
+  return cfc_rp_params_destroy(paging->alloc, &arr, i, rc);
 }
 
 /**
@@ -479,66 +494,66 @@ static CFC_NO_DISCARD cfc_error_e cfc_rp_query_total_count(
   c_orm_query_t *q;
   int has_row;
   int64_t cnt_val;
-  c_orm_error_t orm_rc;
-  cfc_error_e tmp;
   cfc_error_e rc;
 
   *out_total = 0u;
   orm_db = paging->dao->db->orm_db;
   cb = NULL;
   count_sql = NULL;
+  q = NULL;
 
-  orm_rc = c_orm_select_builder_init(paging->dao->meta, &cb);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_room_orm_err_ex(orm_rc, &tmp);
+  rc = cfc_room_orm_acc_destroy(c_orm_select_builder_init(paging->meta, &cb),
+                                CFC_OK);
+  if (rc != CFC_OK) {
+    return rc;
   }
   rc = cfc_rp_append_where_clauses(cb, params, num_params);
   if (rc != CFC_OK) {
-    return cfc_rp_builder_sql_destroy(&cb, &count_sql, rc);
+    goto cleanup;
   }
-  orm_rc = c_orm_select_aggregate(cb, "COUNT", "*", "total_cnt");
-  if (orm_rc != C_ORM_OK) {
-    return cfc_rp_builder_sql_destroy(&cb, &count_sql,
-                                      cfc_room_orm_err_ex(orm_rc, &tmp));
-  }
-  orm_rc = c_orm_select_builder_compile(cb, &count_sql);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_rp_builder_sql_destroy(&cb, &count_sql,
-                                      cfc_room_orm_err_ex(orm_rc, &tmp));
-  }
-
-  q = NULL;
-  orm_rc = orm_db->vtable->prepare(orm_db, count_sql, &q);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_rp_builder_sql_destroy(&cb, &count_sql,
-                                      cfc_room_orm_err_ex(orm_rc, &tmp));
-  }
-  rc = cfc_rp_builder_sql_destroy(&cb, &count_sql, CFC_OK);
-
-  rc = cfc_room_err_acc_destroy(
-      cfc_rp_bind_params(orm_db, q, params, num_params), rc);
+  rc = cfc_room_orm_acc_destroy(
+      c_orm_select_aggregate(cb, "COUNT", "*", "total_cnt"), CFC_OK);
   if (rc != CFC_OK) {
-    return cfc_rp_stmt_fin_destroy(orm_db, q, rc);
+    goto cleanup;
+  }
+  rc = cfc_room_orm_acc_destroy(c_orm_select_builder_compile(cb, &count_sql),
+                                CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+
+  rc = cfc_room_orm_acc_destroy(orm_db->vtable->prepare(orm_db, count_sql, &q),
+                                CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+
+  rc = cfc_rp_bind_params(orm_db, q, params, num_params);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 
   has_row = 0;
-  orm_rc = orm_db->vtable->step(q, &has_row);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_rp_stmt_fin_destroy(orm_db, q,
-                                   cfc_room_orm_err_ex(orm_rc, &tmp));
+  rc = cfc_room_orm_acc_destroy(orm_db->vtable->step(q, &has_row), CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
   if (has_row != 0) {
     cnt_val = (int64_t)0;
-    orm_rc = orm_db->vtable->get_int64(q, 0, &cnt_val);
-    if (orm_rc != C_ORM_OK) {
-      return cfc_rp_stmt_fin_destroy(orm_db, q,
-                                     cfc_room_orm_err_ex(orm_rc, &tmp));
+    rc = cfc_room_orm_acc_destroy(orm_db->vtable->get_int64(q, 0, &cnt_val),
+                                  CFC_OK);
+    if (rc != CFC_OK) {
+      goto cleanup;
     }
     if (cnt_val > (int64_t)0) {
       *out_total = (uint32_t)cnt_val;
     }
   }
-  return cfc_rp_stmt_fin_destroy(orm_db, q, CFC_OK);
+  rc = CFC_OK;
+
+cleanup:
+  rc = cfc_rp_stmt_fin_destroy(orm_db, &q, rc);
+  return cfc_rp_builder_sql_destroy(&cb, &count_sql, rc);
 }
 
 /**
@@ -566,8 +581,6 @@ cfc_rp_query_page_rows(const cfc_room_paging_t *paging, uint32_t offset,
   c_orm_query_t *q;
   const c_orm_column_meta_t *col;
   uint32_t i;
-  c_orm_error_t orm_rc;
-  cfc_error_e tmp;
   cfc_error_e rc;
 
   memset(out_arr, 0, sizeof(*out_arr));
@@ -578,70 +591,76 @@ cfc_rp_query_page_rows(const cfc_room_paging_t *paging, uint32_t offset,
   orm_db = paging->dao->db->orm_db;
   sb = NULL;
   page_sql = NULL;
+  q = NULL;
 
-  orm_rc = c_orm_select_builder_init(paging->dao->meta, &sb);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_room_orm_err_ex(orm_rc, &tmp);
+  rc = cfc_room_orm_acc_destroy(c_orm_select_builder_init(paging->meta, &sb),
+                                CFC_OK);
+  if (rc != CFC_OK) {
+    return rc;
   }
   rc = cfc_rp_append_where_clauses(sb, params, num_params);
   if (rc != CFC_OK) {
-    return cfc_rp_builder_sql_destroy(&sb, &page_sql, rc);
+    goto cleanup;
   }
 
   for (i = 0u; i < num_sorts; ++i) {
     col = NULL;
-    rc = cfc_rp_validate_column(paging->dao->meta, sorts[i].column_id, &col);
+    rc = cfc_rp_validate_column(paging->meta, sorts[i].column_id, &col);
     if (rc != CFC_OK) {
-      return cfc_rp_builder_sql_destroy(&sb, &page_sql, rc);
+      goto cleanup;
     }
     if (sorts[i].direction != CFC_SORT_NONE) {
-      orm_rc = c_orm_select_order_by(
-          sb, col->name, (sorts[i].direction == CFC_SORT_DESC) ? 1 : 0);
-      if (orm_rc != C_ORM_OK) {
-        return cfc_rp_builder_sql_destroy(&sb, &page_sql,
-                                          cfc_room_orm_err_ex(orm_rc, &tmp));
+      rc = cfc_room_orm_acc_destroy(
+          c_orm_select_order_by(sb, col->name,
+                                (sorts[i].direction == CFC_SORT_DESC) ? 1 : 0),
+          CFC_OK);
+      if (rc != CFC_OK) {
+        goto cleanup;
       }
     }
   }
 
-  orm_rc = c_orm_select_limit(sb, (size_t)limit);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_rp_builder_sql_destroy(&sb, &page_sql,
-                                      cfc_room_orm_err_ex(orm_rc, &tmp));
-  }
-  orm_rc = c_orm_select_offset(sb, (size_t)offset);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_rp_builder_sql_destroy(&sb, &page_sql,
-                                      cfc_room_orm_err_ex(orm_rc, &tmp));
-  }
-
-  orm_rc = c_orm_select_builder_compile(sb, &page_sql);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_rp_builder_sql_destroy(&sb, &page_sql,
-                                      cfc_room_orm_err_ex(orm_rc, &tmp));
-  }
-
-  q = NULL;
-  orm_rc = orm_db->vtable->prepare(orm_db, page_sql, &q);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_rp_builder_sql_destroy(&sb, &page_sql,
-                                      cfc_room_orm_err_ex(orm_rc, &tmp));
-  }
-  rc = cfc_rp_builder_sql_destroy(&sb, &page_sql, CFC_OK);
-
-  rc = cfc_room_err_acc_destroy(
-      cfc_rp_bind_params(orm_db, q, params, num_params), rc);
+  rc = cfc_room_orm_acc_destroy(c_orm_select_limit(sb, (size_t)limit), CFC_OK);
   if (rc != CFC_OK) {
-    return cfc_rp_stmt_fin_destroy(orm_db, q, rc);
+    goto cleanup;
+  }
+  rc =
+      cfc_room_orm_acc_destroy(c_orm_select_offset(sb, (size_t)offset), CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
 
-  orm_rc = c_orm_hydrate_all(orm_db, q, paging->dao->meta, out_arr);
-  if (orm_rc != C_ORM_OK) {
-    return cfc_rp_arr_destroy(
-        paging->dao->meta, out_arr,
-        cfc_rp_stmt_fin_destroy(orm_db, q, cfc_room_orm_err_ex(orm_rc, &tmp)));
+  rc = cfc_room_orm_acc_destroy(c_orm_select_builder_compile(sb, &page_sql),
+                                CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
   }
-  return cfc_rp_stmt_fin_destroy(orm_db, q, CFC_OK);
+
+  rc = cfc_room_orm_acc_destroy(orm_db->vtable->prepare(orm_db, page_sql, &q),
+                                CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+
+  rc = cfc_rp_bind_params(orm_db, q, params, num_params);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+
+  rc = cfc_room_orm_acc_destroy(
+      c_orm_hydrate_all(orm_db, q, paging->meta, out_arr), CFC_OK);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
+  rc = CFC_OK;
+
+cleanup:
+  rc = cfc_rp_stmt_fin_destroy(orm_db, &q, rc);
+  rc = cfc_rp_builder_sql_destroy(&sb, &page_sql, rc);
+  if (rc != CFC_OK) {
+    rc = cfc_rp_arr_destroy(paging->meta, out_arr, rc);
+  }
+  return rc;
 }
 
 /**
@@ -697,7 +716,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_rp_fetch_page_cb(cfc_data_source_t *ds,
   cfc_error_e rc;
 
   paging = (cfc_room_paging_t *)userdata;
-  if (paging->dao->db == NULL) {
+  if (paging->dao == NULL) {
     return CFC_ERR_INVAL;
   }
 
@@ -712,23 +731,23 @@ static CFC_NO_DISCARD cfc_error_e cfc_rp_fetch_page_cb(cfc_data_source_t *ds,
   rc = cfc_room_err_acc_destroy(
       cfc_rp_prepare_params(paging, filters, num_filters, &params), rc);
   if (rc != CFC_OK) {
-    return rc;
+    goto cleanup;
   }
 
   total_items = 0u;
   rc = cfc_rp_query_total_count(paging, params, num_filters, &total_items);
   if (rc != CFC_OK) {
-    return cfc_rp_params_destroy(paging->alloc, &params, num_filters, rc);
+    goto cleanup;
   }
 
   memset(&new_arr, 0, sizeof(new_arr));
   rc = cfc_rp_query_page_rows(paging, offset, limit, sorts, num_sorts, params,
                               num_filters, &new_arr);
   if (rc != CFC_OK) {
-    return cfc_rp_params_destroy(paging->alloc, &params, num_filters, rc);
+    goto cleanup;
   }
   rc = cfc_rp_params_destroy(paging->alloc, &params, num_filters, CFC_OK);
-  rc = cfc_rp_arr_destroy(paging->dao->meta, &paging->current_items, rc);
+  rc = cfc_rp_arr_destroy(paging->meta, &paging->current_items, rc);
   paging->current_items = new_arr;
 
   return cfc_room_err_acc_destroy(
@@ -736,6 +755,9 @@ static CFC_NO_DISCARD cfc_error_e cfc_rp_fetch_page_cb(cfc_data_source_t *ds,
                                     (uint32_t)paging->current_items.length,
                                     total_items),
       rc);
+
+cleanup:
+  return cfc_rp_params_destroy(paging->alloc, &params, num_filters, rc);
 }
 
 /**
@@ -758,12 +780,12 @@ cfc_rp_apply_sort_cb(cfc_data_source_t *ds, const cfc_sort_descriptor_t *sorts,
   cfc_error_e rc;
 
   paging = (cfc_room_paging_t *)userdata;
-  if (paging->dao->db == NULL) {
+  if (paging->dao == NULL) {
     return CFC_ERR_INVAL;
   }
   for (i = 0u; i < num_sorts; ++i) {
     col = NULL;
-    rc = cfc_rp_validate_column(paging->dao->meta, sorts[i].column_id, &col);
+    rc = cfc_rp_validate_column(paging->meta, sorts[i].column_id, &col);
     if (rc != CFC_OK) {
       return rc;
     }
@@ -796,7 +818,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_rp_apply_filter_cb(
   cfc_error_e rc;
 
   paging = (cfc_room_paging_t *)userdata;
-  if (paging->dao->db == NULL) {
+  if (paging->dao == NULL) {
     return CFC_ERR_INVAL;
   }
   params = NULL;
@@ -866,6 +888,34 @@ static CFC_NO_DISCARD cfc_error_e cfc_rp_unsub_destroy(cfc_room_db_t *db,
 }
 
 /**
+ * @brief Detaches all live `cfc_room_paging_t` bridges linked to `dao` when
+ * `dao` detaches from `db` or is destroyed prior to `cfc_room_paging_destroy`.
+ * @param dao Non-NULL Room DAO handle.
+ * @param prev_err Previously accumulated teardown error.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_rp_detach_dao_all_destroy(cfc_room_dao_t *dao, cfc_error_e prev_err) {
+  cfc_room_paging_t *cur;
+  cfc_room_paging_t *next;
+  cfc_error_e err;
+
+  err = prev_err;
+  cur = (cfc_room_paging_t *)dao->paging_head;
+  dao->paging_head = NULL;
+  dao->paging_detach_fn = NULL;
+  while (cur != NULL) {
+    next = cur->next_on_dao;
+    cur->next_on_dao = NULL;
+    err = cfc_rp_unsub_destroy(dao->db, cur->sub_id, err);
+    cur->sub_id = (uint64_t)0u;
+    cur->dao = NULL;
+    cur = next;
+  }
+  return err;
+}
+
+/**
  * @brief Destroys `*ds_ptr` while preserving `prev_err`.
  * @param ds_ptr Non-NULL address of `cfc_data_source_t *`.
  * @param prev_err Previously accumulated error.
@@ -916,6 +966,7 @@ CFC_NO_DISCARD cfc_error_e cfc_room_paging_create(
   }
   paging = (cfc_room_paging_t *)raw;
   paging->dao = dao;
+  paging->meta = dao->meta;
   if (dao->alloc != NULL) {
     paging->custom_alloc = dao->custom_alloc;
     paging->alloc = &paging->custom_alloc;
@@ -929,33 +980,41 @@ CFC_NO_DISCARD cfc_error_e cfc_room_paging_create(
 
   rc = cfc_data_source_create(&ds_cfg, &paging->ds);
   if (rc != CFC_OK) {
-    return cfc_rp_create_rollback_destroy(&paging, rc);
+    goto cleanup;
   }
 
   rc = cfc_rp_wire_callbacks_destroy(paging);
 
-  tbl_name = dao->meta->name;
+  tbl_name = paging->meta->name;
   rc = cfc_room_err_acc_destroy(
       cfc_room_invalidation_subscribe(dao->db, &tbl_name, 1u,
                                       cfc_rp_invalidation_cb, paging,
                                       &paging->sub_id),
       rc);
   if (rc != CFC_OK) {
-    return cfc_rp_create_rollback_destroy(&paging, rc);
+    goto cleanup;
   }
+
+  paging->next_on_dao = (cfc_room_paging_t *)dao->paging_head;
+  dao->paging_head = paging;
+  dao->paging_detach_fn = cfc_rp_detach_dao_all_destroy;
 
   rc = cfc_data_source_fetch_page(paging->ds, 0u, page_size);
   if (rc != CFC_OK) {
-    return cfc_rp_create_rollback_destroy(&paging, rc);
+    goto cleanup;
   }
 
   *out_ds = paging->ds;
   *out_paging = paging;
   return CFC_OK;
+
+cleanup:
+  return cfc_rp_create_rollback_destroy(&paging, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_paging_destroy(cfc_room_paging_t **paging) {
   cfc_room_paging_t *inst;
+  cfc_room_paging_t **link;
   const cfc_allocator_t *alloc;
   cfc_allocator_t local_alloc;
   void *raw;
@@ -977,15 +1036,30 @@ CFC_NO_DISCARD cfc_error_e cfc_room_paging_destroy(cfc_room_paging_t **paging) {
   }
 
   err = CFC_OK;
-  if (inst->sub_id != (uint64_t)0u && inst->dao->db != NULL) {
+  if (inst->sub_id != (uint64_t)0u) {
     err = cfc_rp_unsub_destroy(inst->dao->db, inst->sub_id, err);
+    inst->sub_id = (uint64_t)0u;
   }
-  inst->sub_id = (uint64_t)0u;
+  if (inst->dao != NULL) {
+    link = (cfc_room_paging_t **)&inst->dao->paging_head;
+    while (*link != NULL) {
+      if (*link == inst) {
+        *link = inst->next_on_dao;
+        break;
+      }
+      link = &(*link)->next_on_dao;
+    }
+    inst->next_on_dao = NULL;
+    if (inst->dao->paging_head == NULL) {
+      inst->dao->paging_detach_fn = NULL;
+    }
+    inst->dao = NULL;
+  }
 
   if (inst->ds != NULL) {
     err = cfc_rp_ds_destroy(&inst->ds, err);
   }
-  err = cfc_rp_arr_destroy(inst->dao->meta, &inst->current_items, err);
+  err = cfc_rp_arr_destroy(inst->meta, &inst->current_items, err);
 
   raw = (void *)inst;
   return cfc_room_free_acc_destroy(alloc, &raw, err);
@@ -1020,7 +1094,7 @@ CFC_NO_DISCARD cfc_error_e cfc_room_paging_reload(cfc_room_paging_t *paging) {
   uint32_t eff_limit;
   cfc_error_e rc;
 
-  if (paging == NULL || paging->dao->db == NULL) {
+  if (paging == NULL || paging->dao == NULL) {
     return CFC_ERR_INVAL;
   }
   memset(&st, 0, sizeof(st));

@@ -23,7 +23,9 @@
  * @brief Concrete predictive-back tracker state structure.
  */
 struct cfc_predictive_back {
-  /** @brief Custom allocator pointer (NULL uses default allocator). */
+  /** @brief Value-copied custom allocator vtable when `alloc != NULL`. */
+  cfc_allocator_t custom_alloc;
+  /** @brief Custom allocator pointer (`&custom_alloc`, or NULL for default). */
   const cfc_allocator_t *alloc;
   /** @brief Active edge activation width in pixels (> 0). */
   float edge_width_px;
@@ -145,24 +147,20 @@ cfc_pb_emit_commit(cfc_predictive_back_t *tracker) {
   cfc_signal_payload_u payload;
   cfc_error_e rc;
 
-  tracker->commit_count++;
-  if (tracker->commit_signal == NULL) {
-    return CFC_OK;
+  if (tracker->commit_signal != NULL) {
+    memset(&payload, 0, sizeof(payload));
+    if (tracker->commit_signal_type == CFC_SIGNAL_TYPE_INT32) {
+      payload.i32_val = tracker->commit_count + 1;
+    } else {
+      payload.bool_val = CFC_TRUE;
+    }
+    rc = cfc_signal_set(tracker->commit_signal, payload);
+    if (rc != CFC_OK) {
+      return rc;
+    }
   }
-
-  memset(&payload, 0, sizeof(payload));
-  if (tracker->commit_signal_type == CFC_SIGNAL_TYPE_INT32) {
-    payload.i32_val = tracker->commit_count;
-  } else {
-    payload.bool_val = CFC_TRUE;
-  }
-  rc = cfc_signal_set(tracker->commit_signal, payload);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-#else
-  tracker->commit_count++;
 #endif
+  tracker->commit_count++;
   return CFC_OK;
 }
 
@@ -193,32 +191,42 @@ CFC_NO_DISCARD cfc_error_e cfc_predictive_back_create(
     cfc_predictive_back_t **out_tracker) {
   cfc_predictive_back_t *t;
   cfc_error_e rc;
-  cfc_error_e clean_rc;
 
   if (out_tracker == NULL) {
     return CFC_ERR_INVAL;
   }
   *out_tracker = NULL;
+  if (alloc != NULL && (alloc->malloc_fn == NULL || alloc->realloc_fn == NULL ||
+                        alloc->free_fn == NULL)) {
+    return CFC_ERR_INVAL;
+  }
 
+  t = NULL;
   rc = cfc_alloc_calloc(alloc, 1u, sizeof(cfc_predictive_back_t), (void **)&t);
   if (rc != CFC_OK) {
     return rc;
   }
-  t->alloc = alloc;
+  if (alloc != NULL) {
+    t->custom_alloc = *alloc;
+    t->alloc = &t->custom_alloc;
+  }
 
   rc = cfc_pb_apply_config(t, config);
   if (rc != CFC_OK) {
-    clean_rc = cfc_alloc_free(alloc, (void **)&t);
-    return (clean_rc != CFC_OK) ? clean_rc : rc;
+    goto cleanup;
   }
 
   *out_tracker = t;
   return CFC_OK;
+
+cleanup:
+  return cfc_router_free_acc_destroy(alloc, (void **)&t, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e
 cfc_predictive_back_destroy(cfc_predictive_back_t **tracker) {
   cfc_predictive_back_t *t;
+  cfc_allocator_t local_alloc;
   const cfc_allocator_t *alloc;
   cfc_error_e rc;
 
@@ -231,7 +239,11 @@ cfc_predictive_back_destroy(cfc_predictive_back_t **tracker) {
 
   t = *tracker;
   *tracker = NULL;
-  alloc = t->alloc;
+  alloc = NULL;
+  if (t->alloc != NULL) {
+    local_alloc = t->custom_alloc;
+    alloc = &local_alloc;
+  }
   rc = cfc_alloc_free(alloc, (void **)&t);
   return rc;
 }
@@ -361,6 +373,7 @@ CFC_NO_DISCARD cfc_error_e cfc_predictive_back_on_pointer_down(
 
   if (hit_left == CFC_FALSE && hit_right == CFC_FALSE) {
     tracker->is_active = CFC_FALSE;
+    tracker->progress = 0.0f;
     return CFC_OK;
   }
 
@@ -372,6 +385,7 @@ CFC_NO_DISCARD cfc_error_e cfc_predictive_back_on_pointer_down(
 
   rc = cfc_pb_emit_progress(tracker);
   if (rc != CFC_OK) {
+    tracker->is_active = CFC_FALSE;
     return rc;
   }
   return CFC_OK;
@@ -426,18 +440,18 @@ cfc_predictive_back_on_pointer_up(cfc_predictive_back_t *tracker, float x_px,
   }
 
   if (committed == CFC_TRUE) {
-    if (out_committed != NULL) {
-      *out_committed = CFC_TRUE;
-    }
-    rc = cfc_pb_emit_commit(tracker);
-    if (rc != CFC_OK) {
-      return rc;
-    }
     if (tracker->bound_router != NULL) {
       rc = cfc_router_back(tracker->bound_router);
       if (rc != CFC_OK) {
         return rc;
       }
+    }
+    rc = cfc_pb_emit_commit(tracker);
+    if (rc != CFC_OK) {
+      return rc;
+    }
+    if (out_committed != NULL) {
+      *out_committed = CFC_TRUE;
     }
   }
 

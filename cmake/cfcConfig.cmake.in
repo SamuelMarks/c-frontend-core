@@ -7,6 +7,30 @@ if(@_CFC_NEEDS_THREADS_DEPENDENCY@)
     find_dependency(Threads)
 endif()
 
+if(@_CFC_NEEDS_SQLITE3_DEPENDENCY@)
+    find_dependency(SQLite3)
+    if(TARGET SQLite::SQLite3 AND NOT TARGET SQLite3::SQLite3)
+        add_library(SQLite3::SQLite3 INTERFACE IMPORTED)
+        set_target_properties(SQLite3::SQLite3 PROPERTIES
+            INTERFACE_LINK_LIBRARIES "SQLite::SQLite3"
+        )
+    endif()
+endif()
+
+if(@_CFC_NEEDS_CURL_DEPENDENCY@)
+    find_dependency(CURL)
+endif()
+
+if(@_CFC_NEEDS_OPENSSL_DEPENDENCY@)
+    find_dependency(OpenSSL)
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/cfc-targets.cmake")
+
+if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.18"
+   AND TARGET cfc::cfc
+   AND NOT TARGET cfc::c-frontend-core)
+    add_library(cfc::c-frontend-core ALIAS cfc::cfc)
+endif()
 
 check_required_components(cfc)

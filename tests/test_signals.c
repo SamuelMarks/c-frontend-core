@@ -9,6 +9,7 @@
 #include <string.h>
 #include "greatest.h"
 #include "cfc/cfc.h"
+#include "../src/signals_internal.h"
 /* clang-format on */
 
 /* ========================================================================== */
@@ -1550,11 +1551,13 @@ TEST test_signals_and_registry_fault_matrix(void) {
   rc = cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_INIT, 0);
   ASSERT_EQ(CFC_OK, rc);
   rc = cfc_signal_graph_create(&custom_alloc, CFC_SYNC_MULTI_THREADED, &g);
-  ASSERT_EQ(CFC_ERR_IO, rc);
+  ASSERT_EQ(CFC_ERR_SYNC, rc);
+  ASSERT_EQ(2, actx.free_calls);
   memset(&actx, 0, sizeof(actx));
   actx.fail_free_at = 1;
   rc = cfc_state_registry_create(&custom_alloc, CFC_SYNC_MULTI_THREADED, &reg);
-  ASSERT_EQ(CFC_ERR_IO, rc);
+  ASSERT_EQ(CFC_ERR_SYNC, rc);
+  ASSERT_EQ(2, actx.free_calls);
   rc = cfc_mock_mutex_fail_reset();
   ASSERT_EQ(CFC_OK, rc);
 #endif
@@ -1577,7 +1580,8 @@ TEST test_signals_and_registry_fault_matrix(void) {
   actx.free_calls = 0;
   actx.fail_free_at = 1;
   rc = cfc_state_registry_register_signal(reg, "k1", s_i32);
-  ASSERT_EQ(CFC_ERR_IO, rc);
+  ASSERT_EQ(CFC_ERR_NOMEM, rc);
+  ASSERT_EQ(1, actx.free_calls);
 
 #ifndef CFC_SINGLE_THREADED
   actx.malloc_calls = 0;
@@ -1587,7 +1591,8 @@ TEST test_signals_and_registry_fault_matrix(void) {
   rc = cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_UNLOCK, 0);
   ASSERT_EQ(CFC_OK, rc);
   rc = cfc_state_registry_register_signal(reg, "k1", s_i32);
-  ASSERT_EQ(CFC_ERR_SYNC, rc);
+  ASSERT_EQ(CFC_ERR_NOMEM, rc);
+  ASSERT_EQ(1, actx.free_calls);
   rc = cfc_mock_mutex_fail_reset();
   ASSERT_EQ(CFC_OK, rc);
 #endif
@@ -1612,7 +1617,7 @@ TEST test_signals_and_registry_fault_matrix(void) {
   rc = cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_UNLOCK, 0);
   ASSERT_EQ(CFC_OK, rc);
   rc = cfc_state_registry_register_signal(reg, "k1", s_i32);
-  ASSERT_EQ(CFC_ERR_SYNC, rc);
+  ASSERT_EQ(CFC_ERR_CONFLICT, rc);
   rc = cfc_state_registry_get_signal(reg, "k1", &s_ptr);
   ASSERT_EQ(CFC_ERR_SYNC, rc);
   rc = cfc_state_registry_unregister_signal(reg, "k2");
@@ -1643,9 +1648,9 @@ TEST test_signals_and_registry_fault_matrix(void) {
   rc = cfc_state_registry_destroy(&reg);
   ASSERT_EQ(CFC_OK, rc);
 
-  /* Registry destroy free failures at step 1 (entry key), 2 (entries[]), 3
-   * (struct) */
-  for (i = 1; i <= 3; ++i) {
+  /* Registry destroy free failures at step 1 (mutex), 2 (key), 3 (entries[]),
+   * 4 (struct) — single-pass frees all resources and sets reg = NULL */
+  for (i = 1; i <= 4; ++i) {
     memset(&actx, 0, sizeof(actx));
     rc = cfc_state_registry_create(&custom_alloc, CFC_SYNC_SINGLE_THREADED,
                                    &reg);
@@ -1653,19 +1658,17 @@ TEST test_signals_and_registry_fault_matrix(void) {
     rc = cfc_state_registry_register_signal(reg, "k1", s_i32);
     ASSERT_EQ(CFC_OK, rc);
     actx.free_calls = 0;
-    /* Note: mutex_destroy frees mutex struct at free call 3! */
-    actx.fail_free_at = (i == 3) ? 4 : i;
+    actx.fail_free_at = i;
     rc = cfc_state_registry_destroy(&reg);
     ASSERT_EQ(CFC_ERR_IO, rc);
+    ASSERT(reg == NULL);
     actx.fail_free_at = 0;
-    if (i < 3) {
-      rc = cfc_state_registry_destroy(&reg);
-      ASSERT_EQ(CFC_OK, rc);
-    }
+    rc = cfc_state_registry_destroy(&reg);
+    ASSERT_EQ(CFC_OK, rc);
   }
 
-  /* Graph destroy free failures (nodes[], mutex, struct) */
-  for (i = 1; i <= 3; ++i) {
+  /* Graph destroy free failures (mutex wrapper, nodes[], struct) + OS mutex */
+  for (i = 1; i <= 4; ++i) {
     memset(&actx, 0, sizeof(actx));
     rc = cfc_signal_graph_create(&custom_alloc, CFC_SYNC_MULTI_THREADED, &g);
     ASSERT_EQ(CFC_OK, rc);
@@ -1675,27 +1678,33 @@ TEST test_signals_and_registry_fault_matrix(void) {
     rc = cfc_signal_destroy(&s_i64);
     ASSERT_EQ(CFC_OK, rc);
 #ifndef CFC_SINGLE_THREADED
-    if (i == 2) {
+    if (i == 4) {
       rc = cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_FREE, 0);
       ASSERT_EQ(CFC_OK, rc);
       rc = cfc_signal_graph_destroy(&g);
       ASSERT_EQ(CFC_ERR_SYNC, rc);
+      ASSERT(g != NULL);
       rc = cfc_mock_mutex_fail_reset();
       ASSERT_EQ(CFC_OK, rc);
       rc = cfc_signal_graph_destroy(&g);
       ASSERT_EQ(CFC_OK, rc);
       continue;
     }
-#endif
-    actx.free_calls = 0;
-    actx.fail_free_at = (i == 1) ? 1 : 3;
-    rc = cfc_signal_graph_destroy(&g);
-    ASSERT_EQ(CFC_ERR_IO, rc);
-    actx.fail_free_at = 0;
-    if (i == 1) {
+#else
+    if (i == 4) {
       rc = cfc_signal_graph_destroy(&g);
       ASSERT_EQ(CFC_OK, rc);
+      continue;
     }
+#endif
+    actx.free_calls = 0;
+    actx.fail_free_at = i;
+    rc = cfc_signal_graph_destroy(&g);
+    ASSERT_EQ(CFC_ERR_IO, rc);
+    ASSERT(g == NULL);
+    actx.fail_free_at = 0;
+    rc = cfc_signal_graph_destroy(&g);
+    ASSERT_EQ(CFC_OK, rc);
   }
 
   /* Custom opts->alloc string computed & signal OOM / realloc / free faults */
@@ -1867,14 +1876,14 @@ TEST test_signals_remaining_edge_branches(void) {
   rc = cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_INIT, 0);
   ASSERT_EQ(CFC_OK, rc);
   rc = cfc_state_registry_create(&custom_alloc, CFC_SYNC_MULTI_THREADED, &reg);
-  ASSERT_EQ(CFC_ERR_IO, rc);
+  ASSERT_EQ(CFC_ERR_SYNC, rc);
 
   memset(&actx, 0, sizeof(actx));
   actx.fail_free_at = 2;
   rc = cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_INIT, 0);
   ASSERT_EQ(CFC_OK, rc);
   rc = cfc_signal_graph_create(&custom_alloc, CFC_SYNC_MULTI_THREADED, &g);
-  ASSERT_EQ(CFC_ERR_IO, rc);
+  ASSERT_EQ(CFC_ERR_SYNC, rc);
   rc = cfc_mock_mutex_fail_reset();
   ASSERT_EQ(CFC_OK, rc);
 #endif
@@ -1988,23 +1997,23 @@ TEST test_signals_remaining_edge_branches(void) {
   rc = cfc_signal_set(s1, p);
   ASSERT_EQ(CFC_ERR_IO, rc);
 
-  /* Computed destructor failure on cfc_computed_destroy */
+  /* Computed destructor failure on cfc_computed_destroy still frees node */
   rc = cfc_computed_destroy(&c1);
   ASSERT_EQ(CFC_ERR_IO, rc);
-  free(c1);
-  c1 = NULL;
+  ASSERT(c1 == NULL);
   rc = cfc_signal_destroy(&s1);
   ASSERT_EQ(CFC_OK, rc);
 
-  /* Signal destructor failure on cfc_signal_destroy */
+  /* Signal destructor failure on cfc_signal_destroy still frees node + str */
   g_custom_dtor_fail_rc = CFC_OK;
-  rc = cfc_signal_create(p, CFC_SIGNAL_TYPE_INT32, &opts, &s1);
+  view.cstr = "dtor_str";
+  p.str_val = view.mstr;
+  rc = cfc_signal_create(p, CFC_SIGNAL_TYPE_STRING, &opts, &s1);
   ASSERT_EQ(CFC_OK, rc);
   g_custom_dtor_fail_rc = CFC_ERR_IO;
   rc = cfc_signal_destroy(&s1);
   ASSERT_EQ(CFC_ERR_IO, rc);
-  free(s1);
-  s1 = NULL;
+  ASSERT(s1 == NULL);
   g_custom_dtor_fail_rc = CFC_OK;
   rc = cfc_signal_graph_shutdown_default();
   ASSERT_EQ(CFC_OK, rc);
@@ -2029,13 +2038,13 @@ TEST test_signals_remaining_edge_branches(void) {
   rc = cfc_signal_set(s1, p);
   ASSERT_EQ(CFC_OK, rc);
 
-  /* Trigger eval error ("FAIL") AND fail sorted[] free in fail_free_sorted */
+  /* Trigger eval error ("FAIL") AND fail sorted[] free in cleanup */
   actx.free_calls = 0;
   actx.fail_free_at = 2;
   view.cstr = "FAIL";
   p.str_val = view.mstr;
   rc = cfc_signal_set(s1, p);
-  ASSERT_EQ(CFC_ERR_IO, rc);
+  ASSERT_EQ(CFC_ERR_VALIDATION, rc);
   actx.fail_free_at = 0;
 
   /* Fail string free inside cfc_payload_release */
@@ -2047,15 +2056,15 @@ TEST test_signals_remaining_edge_branches(void) {
   ASSERT_EQ(CFC_ERR_IO, rc);
   actx.fail_free_at = 0;
 
-  /* Fail dependents[] free inside cfc_graph_unregister_node on destroy */
+  /* Fail dependents[] free inside cfc_graph_unregister_node_destroy on destroy:
+   * s1's string and struct are still freed without leak! */
   actx.free_calls = 0;
   actx.fail_free_at = 1;
   rc = cfc_signal_destroy(&s1);
   ASSERT_EQ(CFC_ERR_IO, rc);
+  ASSERT(s1 == NULL);
+  ASSERT_EQ(3, actx.free_calls);
   actx.fail_free_at = 0;
-  /* Re-register s1? No, s1 was already detached from g->nodes and its
-   * dependents[] freed; free s1's string and struct cleanly */
-  free(p.str_val ? NULL : NULL);
   rc = cfc_computed_destroy(&c1);
   ASSERT_EQ(CFC_OK, rc);
 
@@ -2072,22 +2081,21 @@ TEST test_signals_remaining_edge_branches(void) {
   rc = cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_UNLOCK, 0);
   ASSERT_EQ(CFC_OK, rc);
   rc = cfc_signal_destroy(&s2);
-  ASSERT_EQ(CFC_ERR_SYNC, rc);
+  ASSERT_EQ(CFC_ERR_IO, rc);
+  ASSERT(s2 == NULL);
+  ASSERT_EQ(2, actx.free_calls);
   actx.fail_free_at = 0;
   rc = cfc_mock_mutex_fail_reset();
   ASSERT_EQ(CFC_OK, rc);
-  free(s2);
-  s2 = NULL;
 
-  /* Unlock failure on normal reactive_node_destroy */
+  /* Unlock failure on normal reactive_node_destroy still frees node */
   rc = cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_UNLOCK, 0);
   ASSERT_EQ(CFC_OK, rc);
   rc = cfc_computed_destroy(&c2);
   ASSERT_EQ(CFC_ERR_SYNC, rc);
+  ASSERT(c2 == NULL);
   rc = cfc_mock_mutex_fail_reset();
   ASSERT_EQ(CFC_OK, rc);
-  free(c2);
-  c2 = NULL;
 
   /* Mutex LOCK/UNLOCK + custom free faults across signal_create_in_graph &
    * register_and_initial_eval */
@@ -2100,7 +2108,9 @@ TEST test_signals_remaining_edge_branches(void) {
   actx.free_calls = 0;
   actx.fail_free_at = 1;
   rc = cfc_signal_create_in_graph(g, p, CFC_SIGNAL_TYPE_STRING, NULL, &s2);
-  ASSERT_EQ(CFC_ERR_IO, rc);
+  ASSERT_EQ(CFC_ERR_NOMEM, rc);
+  ASSERT(s2 == NULL);
+  ASSERT_EQ(1, actx.free_calls);
   actx.fail_malloc_at = 0;
   actx.fail_free_at = 0;
 
@@ -2117,21 +2127,22 @@ TEST test_signals_remaining_edge_branches(void) {
     rc = cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_LOCK, 0);
     ASSERT_EQ(CFC_OK, rc);
     rc = cfc_signal_create_in_graph(g, sp, CFC_SIGNAL_TYPE_STRING, NULL, &s2);
-    ASSERT(rc != CFC_OK);
+    ASSERT_EQ(CFC_ERR_SYNC, rc);
+    ASSERT(s2 == NULL);
     actx.fail_free_at = 0;
     rc = cfc_mock_mutex_fail_reset();
     ASSERT_EQ(CFC_OK, rc);
   }
 
-  /* signal_create_in_graph: UNLOCK fails after successful register */
+  /* signal_create_in_graph: UNLOCK fails after successful register -> rolls
+   * back node cleanly and leaves s2 == NULL */
   rc = cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_UNLOCK, 0);
   ASSERT_EQ(CFC_OK, rc);
   p.i32_val = 1;
   rc = cfc_signal_create_in_graph(g, p, CFC_SIGNAL_TYPE_INT32, NULL, &s2);
   ASSERT_EQ(CFC_ERR_SYNC, rc);
+  ASSERT(s2 == NULL);
   rc = cfc_mock_mutex_fail_reset();
-  ASSERT_EQ(CFC_OK, rc);
-  rc = cfc_signal_destroy(&s2);
   ASSERT_EQ(CFC_OK, rc);
 
   /* signal_create_in_graph: register_node fails AND unlock fails */
@@ -2144,7 +2155,8 @@ TEST test_signals_remaining_edge_branches(void) {
     rc = cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_UNLOCK, 0);
     ASSERT_EQ(CFC_OK, rc);
     rc = cfc_signal_create_in_graph(g2, p, CFC_SIGNAL_TYPE_INT32, NULL, &s2);
-    ASSERT_EQ(CFC_ERR_SYNC, rc);
+    ASSERT_EQ(CFC_ERR_NOMEM, rc);
+    ASSERT(s2 == NULL);
     actx.fail_malloc_at = 0;
     rc = cfc_mock_mutex_fail_reset();
     ASSERT_EQ(CFC_OK, rc);
@@ -2161,14 +2173,15 @@ TEST test_signals_remaining_edge_branches(void) {
     ASSERT_EQ(CFC_OK, rc);
     rc = cfc_effect_create_in_graph(g, diamond_effect_cb, NULL, &d, NULL, NULL,
                                     &eff);
-    ASSERT(rc != CFC_OK);
+    ASSERT_EQ(CFC_ERR_SYNC, rc);
+    ASSERT(eff == NULL);
     actx.fail_free_at = 0;
     rc = cfc_mock_mutex_fail_reset();
     ASSERT_EQ(CFC_OK, rc);
   }
 
   /* UNLOCK fails at end of register_and_initial_eval (1st unlock is pre-eval,
-   * 2nd unlock is post-register) */
+   * 2nd unlock is post-register) -> rolls back eff cleanly! */
   d.fail_effect_rc = CFC_OK;
   p.i32_val = 1;
   rc = cfc_signal_create_in_graph(g, p, CFC_SIGNAL_TYPE_INT32, NULL, &s2);
@@ -2181,9 +2194,10 @@ TEST test_signals_remaining_edge_branches(void) {
 
   rc = cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_UNLOCK, 2);
   ASSERT_EQ(CFC_OK, rc);
-  rc = cfc_effect_create_in_graph(g, diamond_effect_cb, NULL, &d, NULL, NULL,
-                                  &eff);
+  rc = cfc_effect_create_in_graph(g, diamond_effect_cb, diamond_cleanup_cb, &d,
+                                  NULL, NULL, &eff);
   ASSERT_EQ(CFC_ERR_SYNC, rc);
+  ASSERT(eff == NULL);
   rc = cfc_mock_mutex_fail_reset();
   ASSERT_EQ(CFC_OK, rc);
 
@@ -2197,7 +2211,8 @@ TEST test_signals_remaining_edge_branches(void) {
     ASSERT_EQ(CFC_OK, rc);
     rc = cfc_effect_create_in_graph(g, diamond_effect_cb, NULL, &d, NULL, NULL,
                                     &eff);
-    ASSERT(rc != CFC_OK);
+    ASSERT_EQ(CFC_ERR_CANCELLED, rc);
+    ASSERT(eff == NULL);
     actx.fail_free_at = 0;
     rc = cfc_mock_mutex_fail_reset();
     ASSERT_EQ(CFC_OK, rc);
@@ -2207,12 +2222,12 @@ TEST test_signals_remaining_edge_branches(void) {
   actx.fail_free_at = 1;
   rc = cfc_effect_create_in_graph(g, diamond_effect_cb, NULL, &d, NULL, NULL,
                                   &eff);
-  ASSERT_EQ(CFC_ERR_IO, rc);
+  ASSERT_EQ(CFC_ERR_CANCELLED, rc);
+  ASSERT(eff == NULL);
   actx.fail_free_at = 0;
   d.fail_effect_rc = CFC_OK;
 
-  /* Relock failure after TYPE_STRING computed eval (free fail, free ok, NULL
-   * str, & INT32) */
+  /* Relock failure after TYPE_STRING & custom-dtor TYPE_INT32 computed eval */
   view.cstr = "relock_str";
   p.str_val = view.mstr;
   rc = cfc_signal_create_in_graph(g, p, CFC_SIGNAL_TYPE_STRING, NULL, &s1);
@@ -2224,11 +2239,23 @@ TEST test_signals_remaining_edge_branches(void) {
     ASSERT_EQ(CFC_OK, rc);
     rc = cfc_computed_create_in_graph(g, compute_generic_str_cb, s1,
                                       CFC_SIGNAL_TYPE_STRING, NULL, &c1);
-    ASSERT(rc != CFC_OK);
+    ASSERT_EQ(CFC_ERR_SYNC, rc);
+    ASSERT(c1 == NULL);
     actx.fail_free_at = 0;
     rc = cfc_mock_mutex_fail_reset();
     ASSERT_EQ(CFC_OK, rc);
   }
+  /* Custom destructor invoked when computed relock fails after eval */
+  g_custom_dtor_calls = 0;
+  rc = cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_LOCK, 2);
+  ASSERT_EQ(CFC_OK, rc);
+  rc = cfc_computed_create_in_graph(g, compute_generic_i32_cb, s2,
+                                    CFC_SIGNAL_TYPE_INT32, &opts, &c1);
+  ASSERT_EQ(CFC_ERR_SYNC, rc);
+  ASSERT(c1 == NULL);
+  ASSERT_EQ(1, g_custom_dtor_calls);
+  rc = cfc_mock_mutex_fail_reset();
+  ASSERT_EQ(CFC_OK, rc);
   /* NULL string computed relock failure & INT32 computed relock failure */
   rc = cfc_signal_string_set(s1, NULL);
   ASSERT_EQ(CFC_OK, rc);
@@ -2302,7 +2329,7 @@ TEST test_signals_remaining_edge_branches(void) {
     ASSERT_EQ(CFC_OK, rc);
     p.i32_val = 5;
     rc = cfc_signal_set(s_dir, p);
-    ASSERT_EQ(CFC_ERR_SYNC, rc);
+    ASSERT_EQ(CFC_ERR_CANCELLED, rc);
     d.fail_cleanup_rc = CFC_OK;
     rc = cfc_mock_mutex_fail_reset();
     ASSERT_EQ(CFC_OK, rc);
@@ -2352,19 +2379,230 @@ TEST test_signals_remaining_edge_branches(void) {
   }
 
   /* Clean up all remaining nodes in g */
-  while (g != NULL) {
-    /* Destroy known live nodes */
-    rc = cfc_signal_destroy(&s1);
-    ASSERT_EQ(CFC_OK, rc);
-    rc = cfc_computed_destroy(&c2);
-    ASSERT_EQ(CFC_OK, rc);
-    rc = cfc_signal_destroy(&s2);
-    ASSERT_EQ(CFC_OK, rc);
-    break;
-  }
+  rc = cfc_signal_destroy(&s1);
+  ASSERT_EQ(CFC_OK, rc);
+  rc = cfc_computed_destroy(&c2);
+  ASSERT_EQ(CFC_OK, rc);
+  rc = cfc_signal_destroy(&s2);
+  ASSERT_EQ(CFC_OK, rc);
 #endif
-  /* Free leaked test-only nodes from simulated mid-destroy faults */
-  free(g);
+  rc = cfc_signal_graph_destroy(&g);
+  ASSERT_EQ(CFC_OK, rc);
+  PASS();
+}
+
+/**
+ * @brief Context for re-entrant effect cycle & self-destroy regression tests.
+ */
+typedef struct sig_reentrant_ctx {
+  /** @brief Target signal read and mutated inside effect_fn. */
+  cfc_signal_t *sig;
+  /** @brief Self effect handle tested for active-evaluation destroy guard. */
+  cfc_effect_t *self_eff;
+  /** @brief When non-zero, attempts cfc_effect_destroy(&self_eff) mid-eval. */
+  int try_self_destroy;
+  /** @brief Captured status from self-destroy attempt. */
+  cfc_error_e destroy_rc;
+  /** @brief Effect execution counter. */
+  int runs;
+} sig_reentrant_ctx_t;
+
+/**
+ * @brief Effect callback exercising re-entrant cycle detection and self-destroy
+ * rejection.
+ * @param userdata Pointer to sig_reentrant_ctx_t.
+ * @return CFC_OK or percolated cycle error.
+ */
+static CFC_NO_DISCARD cfc_error_e sig_reentrant_effect_cb(void *userdata) {
+  sig_reentrant_ctx_t *ctx;
+  int32_t v;
+  cfc_error_e rc;
+
+  ctx = (sig_reentrant_ctx_t *)userdata;
+  ctx->runs += 1;
+  rc = cfc_signal_int32_get(ctx->sig, &v);
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  if (ctx->try_self_destroy != 0 && ctx->self_eff != NULL) {
+    ctx->destroy_rc = cfc_effect_destroy(&ctx->self_eff);
+    return CFC_OK;
+  }
+  if (v > 10) {
+    return cfc_signal_int32_set(ctx->sig, v + 1);
+  }
+  return CFC_OK;
+}
+
+/**
+ * @brief Value-based pointer equality callback comparing int32_t payloads.
+ * @param a First pointer payload.
+ * @param b Second pointer payload.
+ * @param out_equal Output boolean flag.
+ * @return CFC_OK.
+ */
+static CFC_NO_DISCARD cfc_error_e sig_ptr_int_eq_cb(cfc_signal_payload_u a,
+                                                    cfc_signal_payload_u b,
+                                                    cfc_bool_e *out_equal) {
+  if (a.ptr_val == b.ptr_val) {
+    *out_equal = CFC_TRUE;
+    return CFC_OK;
+  }
+  if (a.ptr_val == NULL || b.ptr_val == NULL) {
+    *out_equal = CFC_FALSE;
+    return CFC_OK;
+  }
+  *out_equal = (*(const int32_t *)a.ptr_val == *(const int32_t *)b.ptr_val)
+                   ? CFC_TRUE
+                   : CFC_FALSE;
+  return CFC_OK;
+}
+
+/**
+ * @brief Freeing destructor for heap-allocated int32_t pointer payloads.
+ * @param val Payload whose ptr_val is freed with free().
+ * @return CFC_OK.
+ */
+static CFC_NO_DISCARD cfc_error_e
+sig_ptr_int_dtor_cb(cfc_signal_payload_u val) {
+  free(val.ptr_val);
+  return CFC_OK;
+}
+
+/**
+ * @brief Destructor returning CFC_ERR_IO on demand to test batch_dirty commit.
+ * @param val Payload (unused; stack int).
+ * @return CFC_ERR_IO when ptr_val != NULL, else CFC_OK.
+ */
+static CFC_NO_DISCARD cfc_error_e sig_fail_dtor_cb(cfc_signal_payload_u val) {
+  return (val.ptr_val != NULL) ? CFC_ERR_IO : CFC_OK;
+}
+
+/** @brief Regression tests for re-entrant eval cycles, self-destroy guard,
+ * failed batch_end dirty reset, and cfc_signal_set_adopt ownership. */
+TEST test_signals_cleanup_and_reentrancy_regressions(void) {
+  cfc_error_e rc;
+  cfc_signal_graph_t *g;
+  cfc_signal_t *s;
+  cfc_effect_t *eff;
+  sig_reentrant_ctx_t rctx;
+  cfc_signal_options_t opts;
+  cfc_signal_payload_u p;
+  cfc_bool_e adopted;
+  int32_t *box1;
+  int32_t *box2;
+  int dummy_a;
+  int dummy_b;
+
+  rc = cfc_signal_graph_create(NULL, CFC_SYNC_MULTI_THREADED, &g);
+  ASSERT_EQ(CFC_OK, rc);
+
+  /* 1. Re-entrant effect mutating dependency -> CFC_ERR_CYCLE & self-destroy ->
+   * CFC_ERR_CONFLICT */
+  memset(&p, 0, sizeof(p));
+  p.i32_val = 1;
+  rc = cfc_signal_create_in_graph(g, p, CFC_SIGNAL_TYPE_INT32, NULL, &s);
+  ASSERT_EQ(CFC_OK, rc);
+  memset(&rctx, 0, sizeof(rctx));
+  rctx.sig = s;
+  rc = cfc_effect_create_in_graph(g, sig_reentrant_effect_cb, NULL, &rctx, NULL,
+                                  NULL, &eff);
+  ASSERT_EQ(CFC_OK, rc);
+  ASSERT_EQ(1, rctx.runs);
+
+  rc = cfc_signal_int32_set(s, 20);
+  ASSERT_EQ(CFC_ERR_CYCLE, rc);
+
+  rctx.self_eff = eff;
+  rctx.try_self_destroy = 1;
+  rc = cfc_signal_int32_set(s, 2);
+  ASSERT_EQ(CFC_OK, rc);
+  ASSERT_EQ(CFC_ERR_CONFLICT, rctx.destroy_rc);
+  ASSERT(rctx.self_eff != NULL);
+  rctx.try_self_destroy = 0;
+
+  /* 2. Failed batch_end (OOM on sorted[]) clears batch_dirty so next batch does
+   * not spuriously flush stale dirty roots */
+  rc = cfc_signal_batch_begin(g);
+  ASSERT_EQ(CFC_OK, rc);
+  rc = cfc_signal_int32_set(s, 3);
+  ASSERT_EQ(CFC_OK, rc);
+  rc = cfc_mock_alloc_set(1, 0);
+  ASSERT_EQ(CFC_OK, rc);
+  rc = cfc_signal_batch_end(g);
+  ASSERT_EQ(CFC_ERR_NOMEM, rc);
+  rc = cfc_mock_alloc_reset();
+  ASSERT_EQ(CFC_OK, rc);
+
+  rctx.runs = 0;
+  rc = cfc_signal_batch_begin(g);
+  ASSERT_EQ(CFC_OK, rc);
+  rc = cfc_signal_batch_end(g);
+  ASSERT_EQ(CFC_OK, rc);
+  ASSERT_EQ(0, rctx.runs);
+
+  rc = cfc_effect_destroy(&eff);
+  ASSERT_EQ(CFC_OK, rc);
+  rc = cfc_signal_destroy(&s);
+  ASSERT_EQ(CFC_OK, rc);
+
+  /* 3. cfc_signal_set_adopt NULL out_adopted & value-equal distinct pointers */
+  box1 = (int32_t *)malloc(sizeof(int32_t));
+  box2 = (int32_t *)malloc(sizeof(int32_t));
+  ASSERT(box1 != NULL && box2 != NULL);
+  *box1 = 42;
+  *box2 = 42;
+
+  memset(&opts, 0, sizeof(opts));
+  opts.equality_fn = sig_ptr_int_eq_cb;
+  opts.destructor_fn = sig_ptr_int_dtor_cb;
+  memset(&p, 0, sizeof(p));
+  p.ptr_val = box1;
+  rc = cfc_signal_create_in_graph(g, p, CFC_SIGNAL_TYPE_POINTER, &opts, &s);
+  ASSERT_EQ(CFC_OK, rc);
+
+  rc = cfc_signal_set_adopt(s, p, NULL);
+  ASSERT_EQ(CFC_ERR_INVAL, rc);
+
+  /* Same pointer -> adopted == CFC_TRUE */
+  adopted = CFC_FALSE;
+  rc = cfc_signal_set_adopt(s, p, &adopted);
+  ASSERT_EQ(CFC_OK, rc);
+  ASSERT_EQ(CFC_TRUE, adopted);
+
+  /* Distinct pointer with equal value -> NOT adopted (adopted == CFC_FALSE) */
+  p.ptr_val = box2;
+  adopted = CFC_TRUE;
+  rc = cfc_signal_set_adopt(s, p, &adopted);
+  ASSERT_EQ(CFC_OK, rc);
+  ASSERT_EQ(CFC_FALSE, adopted);
+  free(box2);
+
+  rc = cfc_signal_destroy(&s);
+  ASSERT_EQ(CFC_OK, rc);
+
+  /* 4. Batch set where old payload destructor fails still marks batch_dirty */
+  memset(&opts, 0, sizeof(opts));
+  opts.destructor_fn = sig_fail_dtor_cb;
+  p.ptr_val = &dummy_a;
+  rc = cfc_signal_create_in_graph(g, p, CFC_SIGNAL_TYPE_POINTER, &opts, &s);
+  ASSERT_EQ(CFC_OK, rc);
+  memset(&rctx, 0, sizeof(rctx));
+  rc = cfc_signal_batch_begin(g);
+  ASSERT_EQ(CFC_OK, rc);
+  p.ptr_val = &dummy_b;
+  rc = cfc_signal_set(s, p);
+  ASSERT_EQ(CFC_ERR_IO, rc);
+  rc = cfc_signal_batch_end(g);
+  ASSERT_EQ(CFC_OK, rc);
+  p.ptr_val = NULL;
+  rc = cfc_signal_set(s, p);
+  ASSERT_EQ(CFC_ERR_IO, rc);
+  rc = cfc_signal_destroy(&s);
+  ASSERT_EQ(CFC_OK, rc);
+
+  rc = cfc_signal_graph_destroy(&g);
+  ASSERT_EQ(CFC_OK, rc);
   PASS();
 }
 
@@ -2376,6 +2614,7 @@ SUITE(signals_suite) {
   RUN_TEST(test_isolated_graphs_registry_oom_and_mutex_faults);
   RUN_TEST(test_signals_and_registry_fault_matrix);
   RUN_TEST(test_signals_remaining_edge_branches);
+  RUN_TEST(test_signals_cleanup_and_reentrancy_regressions);
 }
 
 /* Add greatest test runner definitions */

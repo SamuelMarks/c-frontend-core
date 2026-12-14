@@ -64,9 +64,30 @@ def _is_coverage_stale(build_dir: str) -> bool:
     return False
 
 
+def _clean_build_dir(build_dir: str) -> None:
+    """Clear build_dir contents while preserving any outer directory symlink."""
+    if os.path.islink(build_dir):
+        target = os.path.realpath(build_dir)
+        if os.path.isdir(target):
+            for entry in os.listdir(target):
+                epath = os.path.join(target, entry)
+                if os.path.isdir(epath) and not os.path.islink(epath):
+                    shutil.rmtree(epath, ignore_errors=True)
+                else:
+                    try:
+                        os.remove(epath)
+                    except OSError:
+                        pass
+        else:
+            os.makedirs(target, exist_ok=True)
+    elif os.path.exists(build_dir):
+        shutil.rmtree(build_dir, ignore_errors=True)
+
+
 def _is_relocated_build_dir(build_dir: str) -> bool:
     """Return True if build_dir contains CMake artifacts created at another path."""
-    abs_build = os.path.realpath(build_dir)
+    logical_build = os.path.abspath(build_dir)
+    real_build = os.path.realpath(build_dir)
     for marker in ("CMakeCache.txt", "Makefile", "compile_commands.json"):
         mpath = os.path.join(build_dir, marker)
         if os.path.isfile(mpath):
@@ -77,9 +98,14 @@ def _is_relocated_build_dir(build_dir: str) -> bool:
                     match = re.search(
                         r"^CMAKE_CACHEFILE_DIR:INTERNAL=(.+)$", head, re.MULTILINE
                     )
-                    if match and os.path.realpath(match.group(1).strip()) != abs_build:
-                        return True
-                elif abs_build not in head:
+                    if match:
+                        cached = match.group(1).strip()
+                        if (
+                            cached != logical_build
+                            and os.path.realpath(cached) != real_build
+                        ):
+                            return True
+                elif logical_build not in head and real_build not in head:
                     return True
             except OSError:
                 return True
@@ -92,8 +118,10 @@ def ensure_coverage_data(build_dir: str) -> None:
     for git_var in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
         env.pop(git_var, None)
     env["ASAN_OPTIONS"] = "allocator_may_return_null=1"
+    if os.path.islink(build_dir):
+        os.makedirs(os.path.realpath(build_dir), exist_ok=True)
     if os.path.isdir(build_dir) and _is_relocated_build_dir(build_dir):
-        shutil.rmtree(build_dir, ignore_errors=True)
+        _clean_build_dir(build_dir)
     had_existing_dir = os.path.isdir(build_dir)
     if had_existing_dir:
         _remove_gcda_files(build_dir)
@@ -111,7 +139,7 @@ def ensure_coverage_data(build_dir: str) -> None:
     except subprocess.CalledProcessError:
         if not had_existing_dir:
             raise
-        shutil.rmtree(build_dir, ignore_errors=True)
+        _clean_build_dir(build_dir)
         run_cmd(cmake_cfg_cmd, env=env)
     run_cmd(["cmake", "--build", build_dir, "--parallel"], env=env)
     run_cmd(

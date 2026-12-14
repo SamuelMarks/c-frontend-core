@@ -171,10 +171,12 @@ CFC_NO_DISCARD cfc_error_e cfc_alloc_realloc(const cfc_allocator_t *alloc,
                                              void **out_ptr) {
   const cfc_allocator_t *active;
   size_t actual_size;
+  void *new_ptr;
+  cfc_error_e rc;
+
   if (out_ptr == NULL) {
     return CFC_ERR_INVAL;
   }
-  *out_ptr = NULL;
   if (ptr == NULL) {
     return cfc_alloc_malloc(alloc, new_size, out_ptr);
   }
@@ -183,7 +185,13 @@ CFC_NO_DISCARD cfc_error_e cfc_alloc_realloc(const cfc_allocator_t *alloc,
     return CFC_ERR_INVAL;
   }
   actual_size = (new_size == 0) ? 1 : new_size;
-  return active->realloc_fn(active->ctx, ptr, actual_size, out_ptr);
+  new_ptr = NULL;
+  rc = active->realloc_fn(active->ctx, ptr, actual_size, &new_ptr);
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  *out_ptr = new_ptr;
+  return CFC_OK;
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_alloc_free_ptr(const cfc_allocator_t *alloc,
