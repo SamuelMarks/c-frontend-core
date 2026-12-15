@@ -230,7 +230,8 @@ if(MSVC)
 endif()
 
 if(_CFC_IS_MSVC_FRONTEND AND NOT _cfc_effective_rtc STREQUAL "" AND NOT _cfc_effective_rtc STREQUAL "OFF")
-    string(REGEX REPLACE "^/?([Rr][Tt][Cc])?" "" _cfc_rtc_clean "${_cfc_effective_rtc}")
+    string(REGEX REPLACE "^/" "" _cfc_rtc_clean "${_cfc_effective_rtc}")
+    string(REGEX REPLACE "^[Rr][Tt][Cc]" "" _cfc_rtc_clean "${_cfc_rtc_clean}")
     set(_CFC_RTC_FLAG "/RTC${_cfc_rtc_clean}")
     if(CFC_IS_TOP_LEVEL)
         foreach(_flag_var
@@ -324,6 +325,8 @@ elseif(_CFC_IS_GNU_FRONTEND)
         "-Wredundant-decls"
         "-Wnested-externs"
         "-Wdeclaration-after-statement"
+        "-Wvla"
+        "-Winit-self"
     )
     if(CFC_ENABLE_ASAN)
         target_compile_options(cfc_build_flags INTERFACE "-fsanitize=address" "-fno-omit-frame-pointer" "-g")

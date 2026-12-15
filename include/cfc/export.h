@@ -43,13 +43,33 @@ extern "C" {
 #endif
 
 #if !defined(__DOXYGEN__) && (defined(__GNUC__) || defined(__clang__))
+#if defined(__MINGW_PRINTF_FORMAT)
 /**
  * @brief Marks a printf-like function for compile-time format checking.
  * @param fmt_idx 1-based index of the format string parameter.
  * @param arg_idx 1-based index of the first variadic argument.
  */
 #define CFC_PRINTF_ATTR(fmt_idx, arg_idx)                                      \
-  __attribute__((format(printf, fmt_idx, arg_idx)))
+  __attribute__((__format__(__MINGW_PRINTF_FORMAT, fmt_idx, arg_idx)))
+#elif (defined(__MINGW32__) || defined(__MINGW64__)) &&                        \
+    (defined(_UCRT) ||                                                         \
+     (defined(__USE_MINGW_ANSI_STDIO) && __USE_MINGW_ANSI_STDIO))
+/**
+ * @brief Marks a printf-like function for compile-time format checking.
+ * @param fmt_idx 1-based index of the format string parameter.
+ * @param arg_idx 1-based index of the first variadic argument.
+ */
+#define CFC_PRINTF_ATTR(fmt_idx, arg_idx)                                      \
+  __attribute__((__format__(__gnu_printf__, fmt_idx, arg_idx)))
+#else
+/**
+ * @brief Marks a printf-like function for compile-time format checking.
+ * @param fmt_idx 1-based index of the format string parameter.
+ * @param arg_idx 1-based index of the first variadic argument.
+ */
+#define CFC_PRINTF_ATTR(fmt_idx, arg_idx)                                      \
+  __attribute__((__format__(__printf__, fmt_idx, arg_idx)))
+#endif
 #else
 /**
  * @brief Fallback no-op printf format checking attribute.

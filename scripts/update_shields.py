@@ -317,7 +317,7 @@ def main() -> int:
     parser.add_argument(
         "--check-100",
         action="store_true",
-        help="Exit non-zero unless line, function, branch, and doc coverage are 100.0%",
+        help="Exit non-zero unless line, function, branch, and doc coverage are 100.0%%",
     )
     args = parser.parse_args()
 

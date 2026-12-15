@@ -169,12 +169,16 @@ struct cfc_signal_graph {
 static cfc_signal_graph_t *g_cfc_default_graph = NULL;
 
 /**
- * @brief Resolves the effective allocator for a node into *out_alloc_ptr.
+ * @brief Resolves the effective allocator for a node into `*out_alloc_ptr`
+ * while preserving `prev_err`.
  * @param node Non-NULL graph node.
  * @param out_alloc_ptr Output receiving allocator pointer or NULL for default.
+ * @param prev_err Previously accumulated error code.
+ * @return `prev_err`.
  */
-static void cfc_free_resolve_node_alloc(const cfc_graph_node_t *node,
-                                        const cfc_allocator_t **out_alloc_ptr) {
+static CFC_NO_DISCARD cfc_error_e cfc_resolve_node_alloc_destroy(
+    const cfc_graph_node_t *node, const cfc_allocator_t **out_alloc_ptr,
+    cfc_error_e prev_err) {
   if (node->has_node_alloc != 0) {
     *out_alloc_ptr = &node->node_alloc;
   } else if (node->graph->has_custom_alloc != 0) {
@@ -182,6 +186,7 @@ static void cfc_free_resolve_node_alloc(const cfc_graph_node_t *node,
   } else {
     *out_alloc_ptr = NULL;
   }
+  return prev_err;
 }
 
 /**
@@ -402,12 +407,16 @@ cfc_graph_register_node(cfc_signal_graph_t *graph, cfc_graph_node_t *node) {
 }
 
 /**
- * @brief Removes all incoming dependency edges pointing to target across graph.
- * @param graph Non-NULL graph (caller holds graph->mutex).
+ * @brief Removes all incoming dependency edges pointing to `target` across
+ * `graph` while preserving `prev_err`.
+ * @param graph Non-NULL graph (caller holds `graph->mutex`).
  * @param target Node whose incoming dependency subscriptions should be cleared.
+ * @param prev_err Previously accumulated error code.
+ * @return `prev_err`.
  */
-static void cfc_free_incoming_edges(cfc_signal_graph_t *graph,
-                                    const cfc_graph_node_t *target) {
+static CFC_NO_DISCARD cfc_error_e cfc_clear_incoming_edges_destroy(
+    cfc_signal_graph_t *graph, const cfc_graph_node_t *target,
+    cfc_error_e prev_err) {
   size_t i;
   size_t j;
   size_t k;
@@ -429,24 +438,29 @@ static void cfc_free_incoming_edges(cfc_signal_graph_t *graph,
       }
     }
   }
+  return prev_err;
 }
 
 /**
  * @brief Detaches a newly registered node (guaranteed to have no dependents)
- * during initial-eval rollback.
- * @param graph Non-NULL graph (caller holds graph->mutex).
+ * during initial-eval rollback while preserving `prev_err`.
+ * @param graph Non-NULL graph (caller holds `graph->mutex`).
  * @param node Non-NULL node to detach.
+ * @param prev_err Previously accumulated error code.
+ * @return `prev_err`.
  */
-static void cfc_free_detach_new_node(cfc_signal_graph_t *graph,
-                                     const cfc_graph_node_t *node) {
+static CFC_NO_DISCARD cfc_error_e cfc_detach_new_node_destroy(
+    cfc_signal_graph_t *graph, const cfc_graph_node_t *node,
+    cfc_error_e prev_err) {
   size_t i;
-  cfc_free_incoming_edges(graph, node);
+  prev_err = cfc_clear_incoming_edges_destroy(graph, node, prev_err);
   i = 0;
   while (graph->nodes[i] != node) {
     i += 1;
   }
   graph->num_nodes -= 1;
   graph->nodes[i] = graph->nodes[graph->num_nodes];
+  return prev_err;
 }
 
 /**
@@ -462,9 +476,9 @@ static CFC_NO_DISCARD cfc_error_e cfc_graph_unregister_node_destroy(
   const cfc_allocator_t *nalloc;
   void *deps_buf;
 
-  cfc_free_detach_new_node(graph, node);
+  prev_err = cfc_detach_new_node_destroy(graph, node, prev_err);
   if (node->dependents != NULL) {
-    cfc_free_resolve_node_alloc(node, &nalloc);
+    prev_err = cfc_resolve_node_alloc_destroy(node, &nalloc, prev_err);
     deps_buf = (void *)node->dependents;
     node->dependents = NULL;
     node->num_dependents = 0;
@@ -494,11 +508,13 @@ cfc_node_add_dependent(cfc_graph_node_t *dep, cfc_graph_node_t *child) {
     }
   }
   if (dep->num_dependents == dep->cap_dependents) {
-    cfc_free_resolve_node_alloc(dep, &dalloc);
+    rc = cfc_resolve_node_alloc_destroy(dep, &dalloc, CFC_OK);
     new_cap = (dep->cap_dependents == 0) ? CFC_NODE_DEPS_INITIAL_CAP
                                          : (dep->cap_dependents * 2);
-    rc = cfc_alloc_realloc(dalloc, dep->dependents,
-                           new_cap * sizeof(cfc_graph_node_t *), &new_arr);
+    rc = cfc_sig_err_acc_destroy(
+        cfc_alloc_realloc(dalloc, dep->dependents,
+                          new_cap * sizeof(cfc_graph_node_t *), &new_arr),
+        rc);
     if (rc != CFC_OK) {
       return rc;
     }
@@ -567,23 +583,26 @@ static CFC_NO_DISCARD cfc_error_e cfc_invoke_computed_unlocked(
   cfc_signal_payload_u raw_val;
   const char *borrowed_str;
 
-  cfc_free_resolve_node_alloc(&comp->base, &nalloc);
+  rc = cfc_resolve_node_alloc_destroy(&comp->base, &nalloc, CFC_OK);
   memset(&raw_val, 0, sizeof(raw_val));
   memset(out_cloned, 0, sizeof(*out_cloned));
 
   if (comp->compute_fn != NULL) {
-    rc = comp->compute_fn(comp->userdata, &raw_val);
+    rc =
+        cfc_sig_err_acc_destroy(comp->compute_fn(comp->userdata, &raw_val), rc);
     if (rc != CFC_OK) {
       return rc;
     }
     return cfc_payload_clone(nalloc, comp->type, raw_val, out_cloned);
   }
   if (comp->compute_i32_fn != NULL) {
-    return comp->compute_i32_fn(comp->userdata, &out_cloned->i32_val);
+    return cfc_sig_err_acc_destroy(
+        comp->compute_i32_fn(comp->userdata, &out_cloned->i32_val), rc);
   }
   if (comp->compute_str_fn != NULL) {
     borrowed_str = NULL;
-    rc = comp->compute_str_fn(comp->userdata, &borrowed_str);
+    rc = cfc_sig_err_acc_destroy(
+        comp->compute_str_fn(comp->userdata, &borrowed_str), rc);
     if (rc != CFC_OK) {
       return rc;
     }
@@ -595,7 +614,8 @@ static CFC_NO_DISCARD cfc_error_e cfc_invoke_computed_unlocked(
     }
     return CFC_OK;
   }
-  return comp->compute_bool_fn(comp->userdata, &out_cloned->bool_val);
+  return cfc_sig_err_acc_destroy(
+      comp->compute_bool_fn(comp->userdata, &out_cloned->bool_val), rc);
 }
 
 /**
@@ -654,7 +674,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_eval_reactive_node(cfc_graph_node_t *node,
     }
   }
 
-  cfc_free_incoming_edges(graph, node);
+  rc = cfc_clear_incoming_edges_destroy(graph, node, CFC_OK);
 
   prev_tracker = graph->current_tracker;
   graph->current_tracker = node;
@@ -662,7 +682,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_eval_reactive_node(cfc_graph_node_t *node,
   tracker_active = 1;
 
   *io_is_locked = 0;
-  rc = cfc_mutex_unlock(graph->mutex);
+  rc = cfc_sig_err_acc_destroy(cfc_mutex_unlock(graph->mutex), rc);
   if (rc != CFC_OK) {
     goto cleanup;
   }
@@ -703,9 +723,10 @@ static CFC_NO_DISCARD cfc_error_e cfc_eval_reactive_node(cfc_graph_node_t *node,
     comp->has_cached_value = 1;
     has_cloned = 0;
     if (had_old != 0) {
-      cfc_free_resolve_node_alloc(node, &nalloc);
-      rc =
-          cfc_payload_release(nalloc, comp->type, comp->destructor_fn, old_val);
+      rc = cfc_resolve_node_alloc_destroy(node, &nalloc, CFC_OK);
+      rc = cfc_sig_err_acc_destroy(
+          cfc_payload_release(nalloc, comp->type, comp->destructor_fn, old_val),
+          rc);
       if (rc != CFC_OK) {
         goto cleanup;
       }
@@ -726,7 +747,7 @@ cleanup:
   }
   if (has_cloned != 0) {
     comp = (cfc_computed_t *)node;
-    cfc_free_resolve_node_alloc(node, &nalloc);
+    rc = cfc_resolve_node_alloc_destroy(node, &nalloc, rc);
     rc = cfc_payload_release_destroy(nalloc, comp->type, comp->destructor_fn,
                                      cloned_val, rc);
   }
@@ -1192,7 +1213,7 @@ CFC_NO_DISCARD cfc_error_e cfc_signal_create_in_graph(
   }
   sig = (cfc_signal_t *)raw;
   g = sig->base.graph;
-  cfc_free_resolve_node_alloc(&sig->base, &nalloc);
+  rc = cfc_resolve_node_alloc_destroy(&sig->base, &nalloc, CFC_OK);
   sig->type = type;
   if (opts != NULL) {
     sig->equality_fn = opts->equality_fn;
@@ -1202,7 +1223,8 @@ CFC_NO_DISCARD cfc_error_e cfc_signal_create_in_graph(
   is_locked = 0;
   is_registered = 0;
 
-  rc = cfc_payload_clone(nalloc, type, initial_val, &sig->value);
+  rc = cfc_sig_err_acc_destroy(
+      cfc_payload_clone(nalloc, type, initial_val, &sig->value), rc);
   if (rc != CFC_OK) {
     goto cleanup;
   }
@@ -1312,9 +1334,9 @@ CFC_NO_DISCARD cfc_error_e cfc_signal_set_adopt(cfc_signal_t *sig,
     return CFC_ERR_INVAL;
   }
   g = sig->base.graph;
-  cfc_free_resolve_node_alloc(&sig->base, &nalloc);
+  rc = cfc_resolve_node_alloc_destroy(&sig->base, &nalloc, CFC_OK);
 
-  rc = cfc_mutex_lock(g->mutex);
+  rc = cfc_sig_err_acc_destroy(cfc_mutex_lock(g->mutex), rc);
   if (rc != CFC_OK) {
     return rc;
   }

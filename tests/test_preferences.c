@@ -1044,8 +1044,16 @@ TEST test_preferences_crypto_tamper_corrupt_io_and_guards(void) {
     memset(&cec, 0, sizeof(cec));
     if (cfs_permissions(&cp, cfs_perms_none, cfs_perm_options_replace, &cec) ==
         cfs_errc_success) {
-      cfg.file_path = tamper_path;
-      ASSERT_EQ(CFC_ERR_IO, cfc_preferences_open(&cfg, &prefs));
+      FILE *probe_fp;
+      probe_fp = fopen(tamper_path, "rb");
+      if (probe_fp != NULL) {
+        /* Elevated privileges (e.g. Cygwin Administrator with SeBackupPrivilege
+         * or POSIX root) bypass 0000 DACL/mode read restrictions. */
+        ASSERT_EQ(0, fclose(probe_fp));
+      } else {
+        cfg.file_path = tamper_path;
+        ASSERT_EQ(CFC_ERR_IO, cfc_preferences_open(&cfg, &prefs));
+      }
       ASSERT_EQ(cfs_errc_success,
                 cfs_permissions(
                     &cp,

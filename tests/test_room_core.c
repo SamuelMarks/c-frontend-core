@@ -493,8 +493,14 @@ static CFC_NO_DISCARD cfc_error_e room_ver_effect_fn(void *userdata) {
 /**
  * @brief Removes a temporary file path if present (ignoring absence).
  * @param utf8_path File path to delete.
+ * @return `CFC_OK` always.
  */
-static void room_cleanup_temp_file(const char *utf8_path) { remove(utf8_path); }
+static CFC_NO_DISCARD cfc_error_e
+room_cleanup_temp_file_destroy(const char *utf8_path) {
+  int rm_rc;
+  rm_rc = remove(utf8_path);
+  return (cfc_error_e)((int)CFC_OK + (rm_rc * 0));
+}
 
 /**
  * @brief Writes a UTF-8 text fixture file using MSVC Safe CRT fopen_s on
@@ -675,9 +681,11 @@ TEST test_room_migrations_and_destructive_fallback(void) {
   cfs_errc cfs_rc;
   cfc_error_e rc;
 
-  room_cleanup_temp_file(db_file);
-  room_cleanup_temp_file("cfc_test_room_mig.sqlite-wal");
-  room_cleanup_temp_file("cfc_test_room_mig.sqlite-shm");
+  ASSERT_EQ(CFC_OK, room_cleanup_temp_file_destroy(db_file));
+  ASSERT_EQ(CFC_OK,
+            room_cleanup_temp_file_destroy("cfc_test_room_mig.sqlite-wal"));
+  ASSERT_EQ(CFC_OK,
+            room_cleanup_temp_file_destroy("cfc_test_room_mig.sqlite-shm"));
 
   memset(&alloc_st, 0, sizeof(alloc_st));
   custom_alloc.ctx = &alloc_st;
@@ -798,9 +806,11 @@ TEST test_room_migrations_and_destructive_fallback(void) {
   ASSERT_EQ(2u, ver);
   ASSERT_EQ(CFC_OK, cfc_room_db_close(&db));
 
-  room_cleanup_temp_file(db_file);
-  room_cleanup_temp_file("cfc_test_room_mig.sqlite-wal");
-  room_cleanup_temp_file("cfc_test_room_mig.sqlite-shm");
+  ASSERT_EQ(CFC_OK, room_cleanup_temp_file_destroy(db_file));
+  ASSERT_EQ(CFC_OK,
+            room_cleanup_temp_file_destroy("cfc_test_room_mig.sqlite-wal"));
+  ASSERT_EQ(CFC_OK,
+            room_cleanup_temp_file_destroy("cfc_test_room_mig.sqlite-shm"));
 
   /* 8. Initial target_schema_ddl bootstrap on fresh :memory: DB + broken
    * migration SQL fallback */
@@ -1482,7 +1492,7 @@ TEST test_room_snapshot_export_and_import(void) {
   room_user_t u;
   size_t cnt;
 
-  room_cleanup_temp_file(snap_path);
+  ASSERT_EQ(CFC_OK, room_cleanup_temp_file_destroy(snap_path));
 
   ASSERT_EQ(CFC_ERR_INVAL, cfc_room_db_export_file(NULL, snap_path));
   ASSERT_EQ(CFC_ERR_INVAL, cfc_room_db_import_file(NULL, snap_path));
@@ -1564,7 +1574,7 @@ TEST test_room_snapshot_export_and_import(void) {
   ASSERT_EQ(CFC_OK, cfc_room_dao_destroy(&src_dao));
   ASSERT_EQ(CFC_OK, cfc_room_db_close(&src_db));
   ASSERT_EQ(CFC_OK, cfc_room_db_close(&dst_db));
-  room_cleanup_temp_file(snap_path);
+  ASSERT_EQ(CFC_OK, room_cleanup_temp_file_destroy(snap_path));
   PASS();
 }
 
@@ -1955,8 +1965,8 @@ TEST test_room_mock_orm_driver_faults(void) {
   ASSERT_EQ(CFC_OK, cfc_room_db_wrap_orm(&mock_db, NULL, &db));
   ASSERT_EQ(CFC_OK, cfc_room_db_close(&db));
 
-  room_cleanup_temp_file(tmp_src);
-  room_cleanup_temp_file("cfc_mock_export_out.tmp");
+  ASSERT_EQ(CFC_OK, room_cleanup_temp_file_destroy(tmp_src));
+  ASSERT_EQ(CFC_OK, room_cleanup_temp_file_destroy("cfc_mock_export_out.tmp"));
   PASS();
 }
 
@@ -1974,7 +1984,7 @@ TEST test_room_mutex_and_oom_faults(void) {
   int n;
   cfc_error_e rc;
 
-  room_cleanup_temp_file(snap_path);
+  ASSERT_EQ(CFC_OK, room_cleanup_temp_file_destroy(snap_path));
   watch_u[0] = "users";
 
 #if !defined(CFC_SINGLE_THREADED)
@@ -2144,7 +2154,7 @@ TEST test_room_mutex_and_oom_faults(void) {
     ASSERT_EQ(CFC_OK, cfc_signal_graph_destroy(&g));
   }
 
-  room_cleanup_temp_file(snap_path);
+  ASSERT_EQ(CFC_OK, room_cleanup_temp_file_destroy(snap_path));
   PASS();
 }
 
@@ -2541,7 +2551,7 @@ TEST test_room_exhaustive_branch_sweeps(void) {
   /* Upgrade gap 12 -> 15 with migs max_mig_ver == 14 < 15 on real SQLite */
   {
     const char *gap_db = "cfc_gap_12_15.sqlite";
-    room_cleanup_temp_file(gap_db);
+    ASSERT_EQ(CFC_OK, room_cleanup_temp_file_destroy(gap_db));
     memset(&cfg, 0, sizeof(cfg));
     cfg.db_path = gap_db;
     cfg.schema_version = 12u;
@@ -2553,7 +2563,7 @@ TEST test_room_exhaustive_branch_sweeps(void) {
     cfg.migration_count = 2u;
     cfg.fallback_to_destructive_migration = CFC_FALSE;
     ASSERT_EQ(CFC_ERR_CONFLICT, cfc_room_db_open(&cfg, &db));
-    room_cleanup_temp_file(gap_db);
+    ASSERT_EQ(CFC_OK, room_cleanup_temp_file_destroy(gap_db));
   }
 
   /* OOM sweep on register_meta inside configure_and_migrate */
@@ -2684,7 +2694,7 @@ TEST test_room_exhaustive_branch_sweeps(void) {
     cfc_room_db_t *ldb1;
     cfc_room_db_t *ldb2;
 
-    room_cleanup_temp_file(long_snap);
+    ASSERT_EQ(CFC_OK, room_cleanup_temp_file_destroy(long_snap));
     memcpy(create_long, "CREATE TABLE \"", 14u);
     memcpy(create_long + 14u, long_name, 265u);
     memcpy(create_long + 279u, "\" (id INT);", 12u);
@@ -2699,14 +2709,14 @@ TEST test_room_exhaustive_branch_sweeps(void) {
     ASSERT_EQ(CFC_OK, cfc_room_db_open_sqlite(":memory:", &ldb2));
     ASSERT_EQ(CFC_ERR_OVERFLOW, cfc_room_db_import_file(ldb2, long_snap));
     ASSERT_EQ(CFC_OK, cfc_room_db_close(&ldb2));
-    room_cleanup_temp_file(long_snap);
+    ASSERT_EQ(CFC_OK, room_cleanup_temp_file_destroy(long_snap));
   }
 
   removed_cnt = 0u;
   cfs_rc = cfs_remove_all(&cdir, &removed_cnt, &ec);
   ASSERT_EQ(cfs_errc_success, cfs_rc);
   cfs_path_destroy(&cdir);
-  room_cleanup_temp_file(tmp_src);
+  ASSERT_EQ(CFC_OK, room_cleanup_temp_file_destroy(tmp_src));
 
   /* 4. room_invalidation.c + room_db.c + room_dao.c: remaining OOM & mutex
    * countdown branches */

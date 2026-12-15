@@ -26,30 +26,35 @@
 #include "../src/room_internal.h"
 /* clang-format on */
 
-static void *test_dll_malloc(size_t sz) {
-  void *p;
-  p = NULL;
-  if (cfc_malloc(sz > 0u ? sz : 1u, &p) != CFC_OK) {
-    return NULL;
+static CFC_NO_DISCARD c_abstract_http_error_t test_dll_malloc(size_t sz,
+                                                              void **out_buf) {
+  *out_buf = NULL;
+  if (cfc_malloc(sz > 0u ? sz : 1u, out_buf) != CFC_OK) {
+    return C_ABSTRACT_HTTP_ERR_NOMEM;
   }
-  return p;
+  return C_ABSTRACT_HTTP_SUCCESS;
 }
 
-static void *test_dll_calloc_one(size_t sz) {
+static CFC_NO_DISCARD c_abstract_http_error_t
+test_dll_calloc_one(size_t sz, struct HttpResponse **out_res) {
   void *p;
   p = NULL;
   if (cfc_calloc(1u, sz > 0u ? sz : 1u, &p) != CFC_OK) {
-    return NULL;
+    *out_res = NULL;
+    return C_ABSTRACT_HTTP_ERR_NOMEM;
   }
-  return p;
+  *out_res = (struct HttpResponse *)p;
+  return C_ABSTRACT_HTTP_SUCCESS;
 }
 
-static void test_free_dll_ptr(void *p) {
+static CFC_NO_DISCARD c_abstract_http_error_t
+test_free_dll_ptr_destroy(void *p, c_abstract_http_error_t prev_err) {
   cfc_error_e rc;
   rc = cfc_free_ptr(p);
-  if (rc != CFC_OK) {
-    return;
+  if (rc != CFC_OK && prev_err == C_ABSTRACT_HTTP_SUCCESS) {
+    return C_ABSTRACT_HTTP_ERR_NOMEM;
   }
+  return prev_err;
 }
 
 #ifdef CFC_NO_SIGNALS
@@ -72,22 +77,22 @@ test_nosig_http_send(struct HttpTransportContext *transport,
   if (req == NULL || out_res == NULL) {
     return C_ABSTRACT_HTTP_ERR_INVAL;
   }
-  res = (struct HttpResponse *)test_dll_calloc_one(sizeof(struct HttpResponse));
-  if (res == NULL) {
+  res = NULL;
+  if (test_dll_calloc_one(sizeof(struct HttpResponse), &res) !=
+      C_ABSTRACT_HTTP_SUCCESS) {
     return C_ABSTRACT_HTTP_ERR_NOMEM;
   }
   if (http_response_init(res) != C_ABSTRACT_HTTP_SUCCESS) {
-    test_free_dll_ptr(res);
-    return C_ABSTRACT_HTTP_ERR_NOMEM;
+    return test_free_dll_ptr_destroy(res, C_ABSTRACT_HTTP_ERR_NOMEM);
   }
   res->status_code = (req->method == HTTP_POST) ? 201 : 200;
   if (req->method != HTTP_POST) {
-    res->body = test_dll_malloc(3u);
-    if (res->body == NULL) {
+    if (test_dll_malloc(3u, &res->body) != C_ABSTRACT_HTTP_SUCCESS) {
       c_abstract_http_error_t fr;
       fr = http_response_free(res);
-      test_free_dll_ptr(res);
-      return (fr == C_ABSTRACT_HTTP_SUCCESS) ? C_ABSTRACT_HTTP_ERR_NOMEM : fr;
+      return test_free_dll_ptr_destroy(res, (fr == C_ABSTRACT_HTTP_SUCCESS)
+                                                ? C_ABSTRACT_HTTP_ERR_NOMEM
+                                                : fr);
     }
     memcpy(res->body, k_empty, 3u);
     res->body_len = 2u;
@@ -589,14 +594,14 @@ mock_http_send(struct HttpTransportContext *transport,
     return C_ABSTRACT_HTTP_SUCCESS;
   }
 
-  res = (struct HttpResponse *)test_dll_calloc_one(sizeof(struct HttpResponse));
-  if (res == NULL) {
-    return C_ABSTRACT_HTTP_ERR_NOMEM;
+  res = NULL;
+  hrc = test_dll_calloc_one(sizeof(struct HttpResponse), &res);
+  if (hrc != C_ABSTRACT_HTTP_SUCCESS) {
+    return hrc;
   }
   hrc = http_response_init(res);
   if (hrc != C_ABSTRACT_HTTP_SUCCESS) {
-    test_free_dll_ptr(res);
-    return hrc;
+    return test_free_dll_ptr_destroy(res, hrc);
   }
   res->status_code = step->status_code;
   if (step->etag != NULL) {
@@ -604,18 +609,18 @@ mock_http_send(struct HttpTransportContext *transport,
     if (hrc != C_ABSTRACT_HTTP_SUCCESS) {
       c_abstract_http_error_t fr;
       fr = http_response_free(res);
-      test_free_dll_ptr(res);
-      return (fr == C_ABSTRACT_HTTP_SUCCESS) ? hrc : fr;
+      return test_free_dll_ptr_destroy(
+          res, (fr == C_ABSTRACT_HTTP_SUCCESS) ? hrc : fr);
     }
   }
   if (step->body != NULL) {
     n = strlen(step->body);
-    res->body = test_dll_malloc(n + 1u);
-    if (res->body == NULL) {
+    hrc = test_dll_malloc(n + 1u, &res->body);
+    if (hrc != C_ABSTRACT_HTTP_SUCCESS) {
       c_abstract_http_error_t fr;
       fr = http_response_free(res);
-      test_free_dll_ptr(res);
-      return (fr == C_ABSTRACT_HTTP_SUCCESS) ? C_ABSTRACT_HTTP_ERR_NOMEM : fr;
+      return test_free_dll_ptr_destroy(
+          res, (fr == C_ABSTRACT_HTTP_SUCCESS) ? hrc : fr);
     }
     memcpy(res->body, step->body, n + 1u);
     res->body_len = n;
@@ -2554,96 +2559,118 @@ static int g_proxy_op_count = 0;
 static int g_proxy_fail_at = 0;
 static int g_proxy_force_empty_step = 0;
 
-static int proxy_should_fail(void) {
+static CFC_NO_DISCARD c_orm_error_t proxy_should_fail(c_orm_error_t fail_rc) {
   if (g_proxy_fail_enabled != 0) {
     g_proxy_op_count += 1;
     if (g_proxy_op_count == g_proxy_fail_at) {
-      return 1;
+      return fail_rc;
     }
   }
-  return 0;
+  return C_ORM_OK;
 }
 
 static c_orm_error_t proxy_prepare(c_orm_db_t *db, const char *sql,
                                    c_orm_query_t **out_q) {
-  if (proxy_should_fail() != 0) {
-    return C_ORM_ERROR_SQL;
+  c_orm_error_t rc;
+  rc = proxy_should_fail(C_ORM_ERROR_SQL);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_proxy_orig_vt->prepare(db, sql, out_q);
 }
 
 static c_orm_error_t proxy_bind_int32(c_orm_query_t *q, int idx, int32_t v) {
-  if (proxy_should_fail() != 0) {
-    return C_ORM_ERROR_BIND;
+  c_orm_error_t rc;
+  rc = proxy_should_fail(C_ORM_ERROR_BIND);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_proxy_orig_vt->bind_int32(q, idx, v);
 }
 
 static c_orm_error_t proxy_bind_int64(c_orm_query_t *q, int idx, int64_t v) {
-  if (proxy_should_fail() != 0) {
-    return C_ORM_ERROR_BIND;
+  c_orm_error_t rc;
+  rc = proxy_should_fail(C_ORM_ERROR_BIND);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_proxy_orig_vt->bind_int64(q, idx, v);
 }
 
 static c_orm_error_t proxy_bind_double(c_orm_query_t *q, int idx, double v) {
-  if (proxy_should_fail() != 0) {
-    return C_ORM_ERROR_BIND;
+  c_orm_error_t rc;
+  rc = proxy_should_fail(C_ORM_ERROR_BIND);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_proxy_orig_vt->bind_double(q, idx, v);
 }
 
 static c_orm_error_t proxy_bind_string(c_orm_query_t *q, int idx,
                                        const char *v) {
-  if (proxy_should_fail() != 0) {
-    return C_ORM_ERROR_BIND;
+  c_orm_error_t rc;
+  rc = proxy_should_fail(C_ORM_ERROR_BIND);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_proxy_orig_vt->bind_string(q, idx, v);
 }
 
 static c_orm_error_t proxy_bind_null(c_orm_query_t *q, int idx) {
-  if (proxy_should_fail() != 0) {
-    return C_ORM_ERROR_BIND;
+  c_orm_error_t rc;
+  rc = proxy_should_fail(C_ORM_ERROR_BIND);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_proxy_orig_vt->bind_null(q, idx);
 }
 
 static c_orm_error_t proxy_step(c_orm_query_t *q, int *out_has_row) {
+  c_orm_error_t rc;
   if (g_proxy_force_empty_step != 0) {
     *out_has_row = 0;
     return C_ORM_OK;
   }
-  if (proxy_should_fail() != 0) {
-    return C_ORM_ERROR_STEP;
+  rc = proxy_should_fail(C_ORM_ERROR_STEP);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_proxy_orig_vt->step(q, out_has_row);
 }
 
 static c_orm_error_t proxy_get_int32(c_orm_query_t *q, int idx, int32_t *out) {
-  if (proxy_should_fail() != 0) {
-    return C_ORM_ERROR_SQL;
+  c_orm_error_t rc;
+  rc = proxy_should_fail(C_ORM_ERROR_SQL);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_proxy_orig_vt->get_int32(q, idx, out);
 }
 
 static c_orm_error_t proxy_get_int64(c_orm_query_t *q, int idx, int64_t *out) {
-  if (proxy_should_fail() != 0) {
-    return C_ORM_ERROR_SQL;
+  c_orm_error_t rc;
+  rc = proxy_should_fail(C_ORM_ERROR_SQL);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_proxy_orig_vt->get_int64(q, idx, out);
 }
 
 static c_orm_error_t proxy_get_string(c_orm_query_t *q, int idx,
                                       const char **out) {
-  if (proxy_should_fail() != 0) {
-    return C_ORM_ERROR_SQL;
+  c_orm_error_t rc;
+  rc = proxy_should_fail(C_ORM_ERROR_SQL);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_proxy_orig_vt->get_string(q, idx, out);
 }
 
 static c_orm_error_t proxy_is_null(c_orm_query_t *q, int idx, int *out) {
-  if (proxy_should_fail() != 0) {
-    return C_ORM_ERROR_SQL;
+  c_orm_error_t rc;
+  rc = proxy_should_fail(C_ORM_ERROR_SQL);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_proxy_orig_vt->is_null(q, idx, out);
 }
@@ -2654,10 +2681,7 @@ static c_orm_error_t proxy_finalize(c_orm_query_t *q) {
   if (real_rc != C_ORM_OK) {
     return real_rc;
   }
-  if (proxy_should_fail() != 0) {
-    return C_ORM_ERROR_SQL;
-  }
-  return C_ORM_OK;
+  return proxy_should_fail(C_ORM_ERROR_SQL);
 }
 
 static CFC_NO_DISCARD cfc_error_e test_sync_rollback_if_open_destroy(

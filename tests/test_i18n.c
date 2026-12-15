@@ -433,7 +433,15 @@ TEST test_i18n_catalogs_fallback_and_io_errors(void) {
     memset(&cec, 0, sizeof(cec));
     if (cfs_permissions(&cp, cfs_perms_none, cfs_perm_options_replace, &cec) ==
         cfs_errc_success) {
-      ASSERT_EQ(CFC_ERR_IO, cfc_i18n_load_catalog_file(i18n, "en", cat_path));
+      FILE *probe_fp;
+      probe_fp = fopen(cat_path, "rb");
+      if (probe_fp != NULL) {
+        /* Elevated privileges (e.g. Cygwin Administrator with SeBackupPrivilege
+         * or POSIX root) bypass 0000 DACL/mode read restrictions. */
+        ASSERT_EQ(0, fclose(probe_fp));
+      } else {
+        ASSERT_EQ(CFC_ERR_IO, cfc_i18n_load_catalog_file(i18n, "en", cat_path));
+      }
       ASSERT_EQ(cfs_errc_success,
                 cfs_permissions(
                     &cp,

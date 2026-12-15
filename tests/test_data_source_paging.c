@@ -1092,92 +1092,112 @@ static int g_rp_proxy_count = 0;
 static int g_rp_proxy_fail_at = 0;
 static int g_rp_force_empty_step = 0;
 
-static int rp_proxy_hit(void) {
+static CFC_NO_DISCARD c_orm_error_t rp_proxy_hit(c_orm_error_t fail_rc) {
   if (g_rp_proxy_enabled != 0) {
     g_rp_proxy_count += 1;
     if (g_rp_proxy_count == g_rp_proxy_fail_at) {
-      return 1;
+      return fail_rc;
     }
   }
-  return 0;
+  return C_ORM_OK;
 }
 
 static c_orm_error_t rp_proxy_prepare(c_orm_db_t *db, const char *sql,
                                       c_orm_query_t **out_q) {
-  if (rp_proxy_hit() != 0) {
-    return C_ORM_ERROR_SQL;
+  c_orm_error_t rc;
+  rc = rp_proxy_hit(C_ORM_ERROR_SQL);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_rp_orig_vt->prepare(db, sql, out_q);
 }
 
 static c_orm_error_t rp_proxy_bind_int64(c_orm_query_t *q, int idx, int64_t v) {
-  if (rp_proxy_hit() != 0) {
-    return C_ORM_ERROR_BIND;
+  c_orm_error_t rc;
+  rc = rp_proxy_hit(C_ORM_ERROR_BIND);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_rp_orig_vt->bind_int64(q, idx, v);
 }
 
 static c_orm_error_t rp_proxy_bind_double(c_orm_query_t *q, int idx, double v) {
-  if (rp_proxy_hit() != 0) {
-    return C_ORM_ERROR_BIND;
+  c_orm_error_t rc;
+  rc = rp_proxy_hit(C_ORM_ERROR_BIND);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_rp_orig_vt->bind_double(q, idx, v);
 }
 
 static c_orm_error_t rp_proxy_bind_string(c_orm_query_t *q, int idx,
                                           const char *v) {
-  if (rp_proxy_hit() != 0) {
-    return C_ORM_ERROR_BIND;
+  c_orm_error_t rc;
+  rc = rp_proxy_hit(C_ORM_ERROR_BIND);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_rp_orig_vt->bind_string(q, idx, v);
 }
 
 static c_orm_error_t rp_proxy_step(c_orm_query_t *q, int *out_has_row) {
+  c_orm_error_t rc;
   if (g_rp_force_empty_step != 0) {
     *out_has_row = 0;
     return C_ORM_OK;
   }
-  if (rp_proxy_hit() != 0) {
-    return C_ORM_ERROR_STEP;
+  rc = rp_proxy_hit(C_ORM_ERROR_STEP);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_rp_orig_vt->step(q, out_has_row);
 }
 
 static c_orm_error_t rp_proxy_get_int32(c_orm_query_t *q, int idx,
                                         int32_t *out) {
-  if (rp_proxy_hit() != 0) {
-    return C_ORM_ERROR_SQL;
+  c_orm_error_t rc;
+  rc = rp_proxy_hit(C_ORM_ERROR_SQL);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_rp_orig_vt->get_int32(q, idx, out);
 }
 
 static c_orm_error_t rp_proxy_get_int64(c_orm_query_t *q, int idx,
                                         int64_t *out) {
-  if (rp_proxy_hit() != 0) {
-    return C_ORM_ERROR_SQL;
+  c_orm_error_t rc;
+  rc = rp_proxy_hit(C_ORM_ERROR_SQL);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_rp_orig_vt->get_int64(q, idx, out);
 }
 
 static c_orm_error_t rp_proxy_get_double(c_orm_query_t *q, int idx,
                                          double *out) {
-  if (rp_proxy_hit() != 0) {
-    return C_ORM_ERROR_SQL;
+  c_orm_error_t rc;
+  rc = rp_proxy_hit(C_ORM_ERROR_SQL);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_rp_orig_vt->get_double(q, idx, out);
 }
 
 static c_orm_error_t rp_proxy_get_string(c_orm_query_t *q, int idx,
                                          const char **out) {
-  if (rp_proxy_hit() != 0) {
-    return C_ORM_ERROR_SQL;
+  c_orm_error_t rc;
+  rc = rp_proxy_hit(C_ORM_ERROR_SQL);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_rp_orig_vt->get_string(q, idx, out);
 }
 
 static c_orm_error_t rp_proxy_is_null(c_orm_query_t *q, int idx, int *out) {
-  if (rp_proxy_hit() != 0) {
-    return C_ORM_ERROR_SQL;
+  c_orm_error_t rc;
+  rc = rp_proxy_hit(C_ORM_ERROR_SQL);
+  if (rc != C_ORM_OK) {
+    return rc;
   }
   return g_rp_orig_vt->is_null(q, idx, out);
 }
@@ -1188,10 +1208,7 @@ static c_orm_error_t rp_proxy_finalize(c_orm_query_t *q) {
   if (real_rc != C_ORM_OK) {
     return real_rc;
   }
-  if (rp_proxy_hit() != 0) {
-    return C_ORM_ERROR_SQL;
-  }
-  return C_ORM_OK;
+  return rp_proxy_hit(C_ORM_ERROR_SQL);
 }
 
 static CFC_NO_DISCARD cfc_error_e run_paging_workload(cfc_room_dao_t *dao) {

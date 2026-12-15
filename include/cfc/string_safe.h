@@ -97,6 +97,10 @@ CFC_NO_DISCARD CFC_EXPORT cfc_error_e cfc_sprintf_s(char *dst, size_t dst_cap,
                                                     const char *fmt, ...)
     CFC_PRINTF_ATTR(3, 4);
 
+#if !defined(__DOXYGEN__) && defined(__GNUC__) && !defined(__clang__)
+#define cfc_sprintf_s __extension__ cfc_sprintf_s
+#endif
+
 /**
  * @brief Duplicates a NUL-terminated string using alloc (or default allocator).
  * @param alloc Optional custom allocator vtable (NULL uses default allocator).

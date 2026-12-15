@@ -68,29 +68,60 @@ typedef enum cfc_bool {
 #define CFC_CAST_UINT32(x) ((unsigned long)(x))
 
 #if defined(_MSC_VER) ||                                                       \
-    (defined(_WIN32) &&                                                        \
+    (defined(_WIN32) && !defined(_UCRT) &&                                     \
      (!defined(__USE_MINGW_ANSI_STDIO) || !__USE_MINGW_ANSI_STDIO))
 /** @brief Portable printf format specifier for 64-bit signed integers. */
 #define CFC_INT64_FMT "%I64d"
+/** @brief Portable printf format specifier for 64-bit unsigned integers. */
+#define CFC_UINT64_FMT "%I64u"
+#if defined(__GNUC__) || defined(__clang__)
+/**
+ * @brief Casts an int64_t value to match CFC_INT64_FMT on MSVCRT MinGW.
+ * @param x Expression to cast.
+ */
+#define CFC_CAST_INT64(x) (__extension__(__int64)(x))
+/**
+ * @brief Casts a uint64_t value to match CFC_UINT64_FMT on MSVCRT MinGW.
+ * @param x Expression to cast.
+ */
+#define CFC_CAST_UINT64(x) (__extension__(unsigned __int64)(x))
+#else
 /**
  * @brief Casts an int64_t value to match CFC_INT64_FMT on MSVC/Win32.
  * @param x Expression to cast.
  */
 #define CFC_CAST_INT64(x) ((__int64)(x))
-/** @brief Portable printf format specifier for 64-bit unsigned integers. */
-#define CFC_UINT64_FMT "%I64u"
 /**
  * @brief Casts a uint64_t value to match CFC_UINT64_FMT on MSVC/Win32.
  * @param x Expression to cast.
  */
 #define CFC_CAST_UINT64(x) ((unsigned __int64)(x))
+#endif
+#if defined(_MSC_VER)
 /** @brief Portable printf format specifier for size_t. */
 #define CFC_SIZE_FMT "%I64u"
 /**
- * @brief Casts a size_t value to match CFC_SIZE_FMT on MSVC/Win32.
+ * @brief Casts a size_t value to match CFC_SIZE_FMT on MSVC.
  * @param x Expression to cast.
  */
 #define CFC_CAST_SIZE(x) ((unsigned __int64)(x))
+#elif defined(_WIN64)
+/** @brief Portable printf format specifier for size_t on Win64 MSVCRT. */
+#define CFC_SIZE_FMT "%I64u"
+/**
+ * @brief Casts a size_t value to match CFC_SIZE_FMT on Win64 MSVCRT.
+ * @param x Expression to cast.
+ */
+#define CFC_CAST_SIZE(x) (__extension__(unsigned __int64)(x))
+#else
+/** @brief Portable printf format specifier for size_t on 32-bit Win32. */
+#define CFC_SIZE_FMT "%lu"
+/**
+ * @brief Casts a size_t value to match CFC_SIZE_FMT on 32-bit Win32.
+ * @param x Expression to cast.
+ */
+#define CFC_CAST_SIZE(x) ((unsigned long)(x))
+#endif
 #elif defined(__LP64__) || defined(_LP64)
 /** @brief Portable printf format specifier for 64-bit signed integers on LP64.
  */
@@ -116,21 +147,44 @@ typedef enum cfc_bool {
  */
 #define CFC_CAST_SIZE(x) ((unsigned long)(x))
 #elif (defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)) ||          \
-    defined(__MINGW32__) || defined(__MINGW64__)
+    defined(__MINGW32__) || defined(__MINGW64__) || defined(__GNUC__) ||       \
+    defined(__clang__)
 /** @brief Portable printf format specifier for 64-bit signed integers. */
 #define CFC_INT64_FMT "%lld"
+/** @brief Portable printf format specifier for 64-bit unsigned integers. */
+#define CFC_UINT64_FMT "%llu"
+#if defined(__GNUC__) || defined(__clang__)
+/**
+ * @brief Casts an int64_t value to match CFC_INT64_FMT in C89 GNU/Clang mode.
+ * @param x Expression to cast.
+ */
+#define CFC_CAST_INT64(x) (__extension__(long long)(x))
+/**
+ * @brief Casts a uint64_t value to match CFC_UINT64_FMT in C89 GNU/Clang mode.
+ * @param x Expression to cast.
+ */
+#define CFC_CAST_UINT64(x) (__extension__(unsigned long long)(x))
+#else
 /**
  * @brief Casts an int64_t value to match CFC_INT64_FMT.
  * @param x Expression to cast.
  */
 #define CFC_CAST_INT64(x) ((long long)(x))
-/** @brief Portable printf format specifier for 64-bit unsigned integers. */
-#define CFC_UINT64_FMT "%llu"
 /**
  * @brief Casts a uint64_t value to match CFC_UINT64_FMT.
  * @param x Expression to cast.
  */
 #define CFC_CAST_UINT64(x) ((unsigned long long)(x))
+#endif
+#if defined(_WIN64)
+/** @brief Portable printf format specifier for size_t on LLP64 Win64. */
+#define CFC_SIZE_FMT "%llu"
+/**
+ * @brief Casts a size_t value to match CFC_SIZE_FMT on LLP64 Win64.
+ * @param x Expression to cast.
+ */
+#define CFC_CAST_SIZE(x) (__extension__(unsigned long long)(x))
+#else
 /** @brief Portable printf format specifier for size_t. */
 #define CFC_SIZE_FMT "%lu"
 /**
@@ -138,6 +192,7 @@ typedef enum cfc_bool {
  * @param x Expression to cast.
  */
 #define CFC_CAST_SIZE(x) ((unsigned long)(x))
+#endif
 #else
 /** @brief Strict C89 fallback printf format specifier for signed integers. */
 #define CFC_INT64_FMT "%ld"

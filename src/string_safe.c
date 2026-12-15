@@ -12,6 +12,10 @@
 #include "cfc/string_safe.h"
 /* clang-format on */
 
+#ifdef cfc_sprintf_s
+#undef cfc_sprintf_s
+#endif
+
 CFC_NO_DISCARD cfc_error_e cfc_memcpy_s(void *dst, size_t dst_cap,
                                         const void *src, size_t count) {
   if (dst == NULL || src == NULL) {
