@@ -124,16 +124,20 @@ cfc_room_json_serialize_val(const JSON_Value *val, char **out_str) {
   return cfc_room_cdd_err_map(cdd_json_serialize_to_string(val, out_str));
 }
 
-/**
- * @brief Frees a partially hydrated `cfc_room_array_t` while preserving
- * `prev_err`.
- * @param meta Non-NULL entity table metadata.
- * @param codec Optional JSON codec descriptor.
- * @param arr Non-NULL array pointer to release.
- * @param prev_err Previously accumulated error code.
- * @return Earliest error encountered, or `CFC_OK`.
- */
-static CFC_NO_DISCARD cfc_error_e cfc_room_array_cleanup_destroy(
+CFC_NO_DISCARD cfc_error_e cfc_room_codec_entity_fields_destroy(
+    const c_orm_table_meta_t *meta, const struct cdd_type_info *reflect_type,
+    void *entity, cfc_error_e prev_err) {
+  cfc_error_e err;
+
+  err = prev_err;
+  if (entity != NULL && reflect_type != NULL) {
+    err = cfc_room_reflect_cleanup_destroy(entity, reflect_type, err);
+  }
+  return cfc_room_err_acc_destroy(cfc_room_entity_free_fields(meta, entity),
+                                  err);
+}
+
+CFC_NO_DISCARD cfc_error_e cfc_room_codec_array_destroy(
     const c_orm_table_meta_t *meta, const cfc_room_json_codec_t *codec,
     cfc_room_array_t *arr, cfc_error_e prev_err) {
   size_t i;
@@ -636,7 +640,7 @@ CFC_NO_DISCARD cfc_error_e cfc_room_json_parse_collection(
   return cfc_room_json_val_destroy(root, CFC_OK);
 
 cleanup:
-  rc = cfc_room_array_cleanup_destroy(meta, codec, out_items, rc);
+  rc = cfc_room_codec_array_destroy(meta, codec, out_items, rc);
   rc = cfc_room_opt_cursor_destroy(alloc, out_next_cursor, rc);
   return cfc_room_json_val_destroy(root, rc);
 }

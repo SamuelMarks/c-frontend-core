@@ -19,6 +19,10 @@
 #include "cfc/form_wizard.h"
 /* clang-format on */
 
+#ifdef __cplusplus
+extern "C" {
+#endif /* __cplusplus */
+
 /**
  * @brief Internal parent status-change callback cascading status updates up
  * `FormControl` -> `FormGroup`/`FormArray` -> `Wizard` hierarchies.
@@ -290,5 +294,9 @@ CFC_NO_DISCARD cfc_error_e cfc_form_orm_populate_col_destroy(
 CFC_NO_DISCARD cfc_error_e cfc_form_orm_check_valid_destroy(
     const c_orm_table_meta_t *meta, const void *entity_buf, cfc_bool_e *out_ok);
 #endif
+
+#ifdef __cplusplus
+}
+#endif /* __cplusplus */
 
 #endif /* CFC_FORM_INTERNAL_H */

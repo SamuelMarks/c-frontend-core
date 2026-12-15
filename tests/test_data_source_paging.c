@@ -975,8 +975,8 @@ TEST test_room_paging_sorting_filtering_sqli_and_invalidation(void) {
   ASSERT_EQ(CFC_OK, cfc_room_db_begin_transaction(db));
   memset(&extra, 0, sizeof(extra));
   extra.id = 8;
-  extra.name = (char *)(size_t) "Omega Webcam";
-  extra.category = (char *)(size_t) "Peripherals";
+  extra.name = (char *)(size_t)("Omega Webcam");
+  extra.category = (char *)(size_t)("Peripherals");
   extra.stock = (int64_t)12;
   extra.price = 149.0;
   extra.active = true;
@@ -1405,7 +1405,7 @@ TEST test_room_paging_oom_and_driver_fault_sweeps(void) {
 #endif /* CFC_TESTING */
 #endif /* !CFC_NO_ROOM */
 
-static CFC_NO_DISCARD cfc_error_e
+CFC_NO_DISCARD static cfc_error_e
 reentrant_sort_cb(cfc_data_source_t *ds, const cfc_sort_descriptor_t *sorts,
                   uint32_t num_sorts, void *userdata) {
   int *depth;

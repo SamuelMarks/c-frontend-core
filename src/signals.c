@@ -1301,6 +1301,7 @@ CFC_NO_DISCARD cfc_error_e cfc_signal_set_adopt(cfc_signal_t *sig,
   cfc_bool_e is_equal;
   cfc_signal_payload_u cloned;
   cfc_signal_payload_u old_val;
+  cfc_error_e rel_rc;
   int is_locked;
 
   if (out_adopted == NULL) {
@@ -1318,6 +1319,7 @@ CFC_NO_DISCARD cfc_error_e cfc_signal_set_adopt(cfc_signal_t *sig,
     return rc;
   }
   is_locked = 1;
+  rel_rc = CFC_OK;
 
   is_equal = CFC_FALSE;
   rc = cfc_payload_equals(sig->type, sig->equality_fn, sig->value, new_val,
@@ -1341,10 +1343,8 @@ CFC_NO_DISCARD cfc_error_e cfc_signal_set_adopt(cfc_signal_t *sig,
     if (g->batch_depth > 0) {
       sig->base.batch_dirty = 1;
     }
-    rc = cfc_payload_release(nalloc, sig->type, sig->destructor_fn, old_val);
-    if (rc != CFC_OK) {
-      goto cleanup;
-    }
+    rel_rc = cfc_payload_release_destroy(nalloc, sig->type, sig->destructor_fn,
+                                         old_val, CFC_OK);
     if (g->batch_depth == 0) {
       rc = cfc_graph_propagate(g, &sig->base, &is_locked);
       if (rc != CFC_OK) {
@@ -1354,6 +1354,7 @@ CFC_NO_DISCARD cfc_error_e cfc_signal_set_adopt(cfc_signal_t *sig,
   }
 
 cleanup:
+  rc = cfc_sig_err_acc_destroy(rc, rel_rc);
   return cfc_sig_unlock_if_held_destroy(g->mutex, is_locked, rc);
 }
 

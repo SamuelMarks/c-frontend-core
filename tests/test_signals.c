@@ -2004,6 +2004,31 @@ TEST test_signals_remaining_edge_branches(void) {
   rc = cfc_signal_destroy(&s1);
   ASSERT_EQ(CFC_OK, rc);
 
+  /* Signal old_val destructor failure during set still propagates dependents */
+  g_custom_dtor_fail_rc = CFC_OK;
+  p.i32_val = 5;
+  rc = cfc_signal_create(p, CFC_SIGNAL_TYPE_INT32, &opts, &s1);
+  ASSERT_EQ(CFC_OK, rc);
+  rc = cfc_computed_create(compute_generic_i32_cb, s1, CFC_SIGNAL_TYPE_INT32,
+                           NULL, &c1);
+  ASSERT_EQ(CFC_OK, rc);
+  g_custom_dtor_fail_rc = CFC_ERR_IO;
+  p.i32_val = 9;
+  rc = cfc_signal_set(s1, p);
+  ASSERT_EQ(CFC_ERR_IO, rc);
+  {
+    int32_t cv;
+    cv = 0;
+    rc = cfc_computed_int32_get(c1, &cv);
+    ASSERT_EQ(CFC_OK, rc);
+    ASSERT_EQ(18, cv);
+  }
+  g_custom_dtor_fail_rc = CFC_OK;
+  rc = cfc_computed_destroy(&c1);
+  ASSERT_EQ(CFC_OK, rc);
+  rc = cfc_signal_destroy(&s1);
+  ASSERT_EQ(CFC_OK, rc);
+
   /* Signal destructor failure on cfc_signal_destroy still frees node + str */
   g_custom_dtor_fail_rc = CFC_OK;
   view.cstr = "dtor_str";

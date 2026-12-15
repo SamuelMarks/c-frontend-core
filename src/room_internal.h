@@ -16,6 +16,10 @@
 #include "cfc/room_sync.h"
 /* clang-format on */
 
+#ifdef __cplusplus
+extern "C" {
+#endif /* __cplusplus */
+
 #ifdef CFC_TESTING
 /** @brief Exports internal Room helpers solely in test builds for white-box
  * shared-library unit tests. */
@@ -356,14 +360,34 @@ CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e
 cfc_room_invalidation_tx_push(cfc_room_db_t *db, size_t new_depth);
 
 /**
- * @brief Flushes notifications when outermost transaction (`prev_depth == 1`)
- * commits.
- * @param db Non-NULL Room database handle (with db->tx_depth already
- * decremented to 0).
- * @return CFC_OK on success, or percolated dispatch/observer error.
+ * @brief Snapshots and clears `inv->tx_dirty_stack[0]` when outermost
+ * transaction (`prev_depth == 1`) commits while `db->mutex` is held.
+ * @param db Non-NULL Room database handle (mutex locked).
+ * @param out_copy_raw Non-NULL output receiving heap bitset snapshot (or NULL
+ * if no tables were dirtied).
+ * @param out_words Non-NULL output receiving bitset word count.
+ * @return `CFC_OK` on success, or `CFC_ERR_NOMEM`.
  */
 CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e
-cfc_room_invalidation_tx_commit(cfc_room_db_t *db);
+cfc_room_invalidation_tx_take_locked_destroy(cfc_room_db_t *db,
+                                             void **out_copy_raw,
+                                             size_t *out_words);
+
+/**
+ * @brief Dispatches and frees a dirty-bitset snapshot captured by
+ * `cfc_room_invalidation_tx_take_locked_destroy` after `db->mutex` is released,
+ * preserving `prev_err`.
+ * @param db Non-NULL Room database handle (mutex unlocked).
+ * @param io_copy_raw Non-NULL address of snapshot buffer pointer (safe when
+ * `*io_copy_raw == NULL`).
+ * @param words Number of 64-bit words in `*io_copy_raw`.
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e
+cfc_room_invalidation_tx_flush_taken_destroy(cfc_room_db_t *db,
+                                             void **io_copy_raw, size_t words,
+                                             cfc_error_e prev_err);
 
 /**
  * @brief Merges dirty bits on inner savepoint commit (`prev_depth >= 2`) while
@@ -470,5 +494,37 @@ cfc_room_sync_apply_remote_entity(cfc_room_sync_t *sync,
  */
 CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e
 cfc_room_sync_apply_remote_delete(cfc_room_sync_t *sync, const char *pk_text);
+
+/**
+ * @brief Releases reflected struct fields (when `reflect_type != NULL`) and
+ * `c-orm` columns/relations on `entity` while preserving `prev_err`.
+ * @param meta Non-NULL entity table metadata.
+ * @param reflect_type Optional `cdd-c` reflection type descriptor.
+ * @param entity Entity struct buffer (no-op if NULL).
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e
+cfc_room_codec_entity_fields_destroy(const c_orm_table_meta_t *meta,
+                                     const struct cdd_type_info *reflect_type,
+                                     void *entity, cfc_error_e prev_err);
+
+/**
+ * @brief Releases reflected struct fields (when `codec != NULL &&
+ * codec->reflect_type != NULL`) across all elements of `arr` and frees `arr`
+ * via `cfc_room_array_free` while preserving `prev_err`.
+ * @param meta Non-NULL entity table metadata.
+ * @param codec Optional JSON codec descriptor.
+ * @param arr Non-NULL array pointer to release.
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e cfc_room_codec_array_destroy(
+    const c_orm_table_meta_t *meta, const cfc_room_json_codec_t *codec,
+    cfc_room_array_t *arr, cfc_error_e prev_err);
+
+#ifdef __cplusplus
+}
+#endif /* __cplusplus */
 
 #endif /* CFC_ROOM_INTERNAL_H */

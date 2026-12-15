@@ -692,7 +692,7 @@ TEST test_room_json_meta_all_types_and_errors(void) {
     src.ratio = 1.5f;
     src.score = 99.25;
     src.active = true;
-    src.label = (char *)(size_t) "alpha";
+    src.label = (char *)(size_t)("alpha");
     src.nullable_num = &seven_val;
 
     ASSERT_EQ_FMT((int)CFC_OK,
@@ -886,7 +886,7 @@ TEST test_room_json_codecs_reflection_and_collections(void) {
 
   memset(&t1, 0, sizeof(t1));
   t1.id = 9;
-  t1.title = (char *)(size_t) "Reflect Task";
+  t1.title = (char *)(size_t)("Reflect Task");
   t1.done = 1;
   t1.updated_at = (int64_t)1000;
 
@@ -964,7 +964,7 @@ TEST test_room_json_codecs_reflection_and_collections(void) {
 
   /* 3. Collection parsing: bare array, envelope, cursors, errors & cleanup */
   memset(&arr, 0, sizeof(arr));
-  cursor = (char *)(size_t) "sentinel";
+  cursor = (char *)(size_t)("sentinel");
   ASSERT_EQ(CFC_ERR_INVAL,
             cfc_room_json_parse_collection(&g_sync_task_meta, NULL, NULL, "[]",
                                            NULL, &cursor));
@@ -1121,7 +1121,7 @@ TEST test_room_sync_lifecycle_and_outbox_coalescing(void) {
   /* Seed clean row id=10 BEFORE attaching sync */
   memset(&t, 0, sizeof(t));
   t.id = 10;
-  t.title = (char *)(size_t) "Seeded Clean";
+  t.title = (char *)(size_t)("Seeded Clean");
   t.done = 0;
   t.updated_at = (int64_t)100;
   ASSERT_EQ(CFC_OK, cfc_room_dao_insert(task_dao, &t));
@@ -1179,7 +1179,7 @@ TEST test_room_sync_lifecycle_and_outbox_coalescing(void) {
   /* Coalescing rule 1 & 2: LOCAL_CREATED + update -> LOCAL_CREATED;
    * LOCAL_CREATED + delete -> removed from outbox immediately! */
   t.id = 1;
-  t.title = (char *)(size_t) "Draft";
+  t.title = (char *)(size_t)("Draft");
   t.done = 0;
   t.updated_at = (int64_t)200;
   ASSERT_EQ(CFC_OK, cfc_room_dao_insert(task_dao, &t));
@@ -1188,7 +1188,7 @@ TEST test_room_sync_lifecycle_and_outbox_coalescing(void) {
   ASSERT_EQ(CFC_OK, cfc_signal_int32_get(pend_sig, &pend_sig_val));
   ASSERT_EQ(1, pend_sig_val);
 
-  t.title = (char *)(size_t) "Draft Edited";
+  t.title = (char *)(size_t)("Draft Edited");
   ASSERT_EQ(CFC_OK, cfc_room_dao_update(task_dao, &t));
   ASSERT_EQ(CFC_OK, cfc_room_sync_get_row_state(sync, "1", &st));
   ASSERT_EQ(CFC_SYNC_LOCAL_CREATED, st);
@@ -1209,7 +1209,7 @@ TEST test_room_sync_lifecycle_and_outbox_coalescing(void) {
   ASSERT_EQ(CFC_SYNC_CLEAN, st);
 
   t.id = 10;
-  t.title = (char *)(size_t) "Updated Clean";
+  t.title = (char *)(size_t)("Updated Clean");
   t.done = 1;
   t.updated_at = (int64_t)300;
   ASSERT_EQ(CFC_OK, cfc_room_dao_update(task_dao, &t));
@@ -1242,25 +1242,25 @@ TEST test_room_sync_lifecycle_and_outbox_coalescing(void) {
   ASSERT_EQ(CFC_OK, cfc_room_dao_create(db, &g_sync_note_meta, &note_dao));
 
   /* Seed one clean note "n0" prior to attaching note_sync */
-  notes[0].id = (char *)(size_t) "n0";
-  notes[0].body = (char *)(size_t) "Clean Note";
+  notes[0].id = (char *)(size_t)("n0");
+  notes[0].body = (char *)(size_t)("Clean Note");
   notes[0].updated_at = 10;
   ASSERT_EQ(CFC_OK, cfc_room_dao_insert(note_dao, &notes[0]));
 
   note_sync = NULL;
   ASSERT_EQ(CFC_OK, cfc_room_sync_create(note_dao, &cfg, &note_sync));
 
-  notes[0].id = (char *)(size_t) "n1";
-  notes[0].body = (char *)(size_t) "Batch 1";
+  notes[0].id = (char *)(size_t)("n1");
+  notes[0].body = (char *)(size_t)("Batch 1");
   notes[0].updated_at = 20;
-  notes[1].id = (char *)(size_t) "n2";
-  notes[1].body = (char *)(size_t) "Batch 2";
+  notes[1].id = (char *)(size_t)("n2");
+  notes[1].body = (char *)(size_t)("Batch 2");
   notes[1].updated_at = 30;
   ASSERT_EQ(CFC_OK, cfc_room_dao_insert_batch(note_dao, notes, 2u, 0u));
   ASSERT_EQ(CFC_OK, cfc_room_sync_get_pending_count(note_sync, &pend_cnt));
   ASSERT_EQ(2u, pend_cnt);
 
-  notes[0].body = (char *)(size_t) "Batch 1 Upserted";
+  notes[0].body = (char *)(size_t)("Batch 1 Upserted");
   ASSERT_EQ(CFC_OK, cfc_room_dao_upsert_batch(note_dao, notes, 1u, 0u));
   ASSERT_EQ(CFC_OK, cfc_room_sync_get_row_state(note_sync, "n1", &st));
   ASSERT_EQ(CFC_SYNC_LOCAL_CREATED, st);
@@ -1323,12 +1323,12 @@ TEST test_room_sync_push_pull_pagination_and_304(void) {
 
   /* Seed clean rows id=2 (to update) and id=3 (to delete) */
   t.id = 2;
-  t.title = (char *)(size_t) "Orig 2";
+  t.title = (char *)(size_t)("Orig 2");
   t.done = 0;
   t.updated_at = (int64_t)100;
   ASSERT_EQ(CFC_OK, cfc_room_dao_insert(dao, &t));
   t.id = 3;
-  t.title = (char *)(size_t) "Orig 3";
+  t.title = (char *)(size_t)("Orig 3");
   ASSERT_EQ(CFC_OK, cfc_room_dao_insert(dao, &t));
 
   ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
@@ -1353,13 +1353,13 @@ TEST test_room_sync_push_pull_pagination_and_304(void) {
    * 3) Delete ID 3 (sent via HTTP_DELETE + If-Match: "e3", server returns 404)
    * 4) Orphan outbox row "999" whose local row is missing (cleaned up) */
   t.id = -1;
-  t.title = (char *)(size_t) "Offline New";
+  t.title = (char *)(size_t)("Offline New");
   t.done = 0;
   t.updated_at = (int64_t)200;
   ASSERT_EQ(CFC_OK, cfc_room_dao_insert(dao, &t));
 
   t.id = 2;
-  t.title = (char *)(size_t) "Edited 2";
+  t.title = (char *)(size_t)("Edited 2");
   t.done = 1;
   t.updated_at = (int64_t)210;
   ASSERT_EQ(CFC_OK, cfc_room_dao_update(dao, &t));
@@ -1461,7 +1461,7 @@ TEST test_room_sync_push_pull_pagination_and_304(void) {
 
   /* Test push HTTP 500 & transport error recording retry_count & last_error */
   t.id = 2;
-  t.title = (char *)(size_t) "Retry Me";
+  t.title = (char *)(size_t)("Retry Me");
   ASSERT_EQ(CFC_OK, cfc_room_dao_update(dao, &t));
 
   ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
@@ -1691,7 +1691,7 @@ TEST test_room_sync_oauth2_refresh_and_cancellation(void) {
 
   /* 6. Cooperative cancellation via CmpProgressBinding.cancel_requested */
   t.id = 50;
-  t.title = (char *)(size_t) "Cancel Me";
+  t.title = (char *)(size_t)("Cancel Me");
   t.done = 0;
   t.updated_at = (int64_t)10;
   ASSERT_EQ(CFC_OK, cfc_room_dao_insert(dao, &t));
@@ -1813,12 +1813,12 @@ TEST test_room_sync_all_conflict_policies(void) {
 
   /* Seed clean row id=1 & id=2 */
   t.id = 1;
-  t.title = (char *)(size_t) "Base 1";
+  t.title = (char *)(size_t)("Base 1");
   t.done = 0;
   t.updated_at = (int64_t)100;
   ASSERT_EQ(CFC_OK, cfc_room_dao_insert(dao, &t));
   t.id = 2;
-  t.title = (char *)(size_t) "Base 2";
+  t.title = (char *)(size_t)("Base 2");
   ASSERT_EQ(CFC_OK, cfc_room_dao_insert(dao, &t));
 
   /* --- Policy 1: SERVER_WINS (Push 409 with body, Push 409 without body, Pull)
@@ -1834,7 +1834,7 @@ TEST test_room_sync_all_conflict_policies(void) {
   ASSERT_EQ(CFC_OK, cfc_room_sync_create(dao, &cfg, &sync));
 
   t.id = 1;
-  t.title = (char *)(size_t) "Client 1";
+  t.title = (char *)(size_t)("Client 1");
   t.updated_at = (int64_t)150;
   ASSERT_EQ(CFC_OK, cfc_room_dao_update(dao, &t));
 
@@ -1854,7 +1854,7 @@ TEST test_room_sync_all_conflict_policies(void) {
 
   /* SERVER_WINS on 412 with empty body deletes local row & clears outbox */
   t.id = 2;
-  t.title = (char *)(size_t) "Client 2";
+  t.title = (char *)(size_t)("Client 2");
   ASSERT_EQ(CFC_OK, cfc_room_dao_update(dao, &t));
   ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
   hctx.steps[0].status_code = 412;
@@ -1867,7 +1867,7 @@ TEST test_room_sync_all_conflict_policies(void) {
 
   /* SERVER_WINS on Pull against unpushed dirty local row 1 */
   t.id = 1;
-  t.title = (char *)(size_t) "Dirty Local 1";
+  t.title = (char *)(size_t)("Dirty Local 1");
   ASSERT_EQ(CFC_OK, cfc_room_dao_update(dao, &t));
   ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
   hctx.steps[0].status_code = 200;
@@ -1887,7 +1887,7 @@ TEST test_room_sync_all_conflict_policies(void) {
   ASSERT_EQ(CFC_OK, cfc_room_sync_create(dao, &cfg, &sync));
 
   t.id = 1;
-  t.title = (char *)(size_t) "Client Force 1";
+  t.title = (char *)(size_t)("Client Force 1");
   t.updated_at = (int64_t)10;
   ASSERT_EQ(CFC_OK, cfc_room_dao_update(dao, &t));
 
@@ -1919,7 +1919,7 @@ TEST test_room_sync_all_conflict_policies(void) {
   ASSERT_EQ(CFC_SYNC_CLEAN, st);
 
   /* Force-push retry failures (HTTP 500 and transport error) */
-  t.title = (char *)(size_t) "Force Fail";
+  t.title = (char *)(size_t)("Force Fail");
   ASSERT_EQ(CFC_OK, cfc_room_dao_update(dao, &t));
   ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
   hctx.steps[0].status_code = 409;
@@ -1937,8 +1937,8 @@ TEST test_room_sync_all_conflict_policies(void) {
   /* --- Policy 3: LAST_WRITE_WINS (INT64 tasks & INT32 notes timestamps) --- */
   ndao = NULL;
   ASSERT_EQ(CFC_OK, cfc_room_dao_create(db, &g_sync_note_meta, &ndao));
-  n.id = (char *)(size_t) "k1";
-  n.body = (char *)(size_t) "Init";
+  n.id = (char *)(size_t)("k1");
+  n.body = (char *)(size_t)("Init");
   n.updated_at = 100;
   ASSERT_EQ(CFC_OK, cfc_room_dao_insert(ndao, &n));
 
@@ -1947,7 +1947,7 @@ TEST test_room_sync_all_conflict_policies(void) {
   ASSERT_EQ(CFC_OK, cfc_room_sync_create(ndao, &cfg, &nsync));
 
   /* Server newer (500 > 200) -> SERVER_WINS */
-  n.body = (char *)(size_t) "Local 200";
+  n.body = (char *)(size_t)("Local 200");
   n.updated_at = 200;
   ASSERT_EQ(CFC_OK, cfc_room_dao_update(ndao, &n));
   ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
@@ -1962,7 +1962,7 @@ TEST test_room_sync_all_conflict_policies(void) {
   ASSERT_EQ(CFC_OK, cfc_room_entity_free_fields(&g_sync_note_meta, &nloaded));
 
   /* Client newer (800 >= 500) -> CLIENT_WINS force-push */
-  n.body = (char *)(size_t) "Local 800";
+  n.body = (char *)(size_t)("Local 800");
   n.updated_at = 800;
   ASSERT_EQ(CFC_OK, cfc_room_dao_update(ndao, &n));
   ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
@@ -2041,7 +2041,7 @@ TEST test_room_sync_all_conflict_policies(void) {
 
   /* 4e. Custom resolver returning custom error code aborts cleanly */
   t.id = 1;
-  t.title = (char *)(size_t) "Err";
+  t.title = (char *)(size_t)("Err");
   ASSERT_EQ(CFC_OK, cfc_room_dao_update(dao, &t));
   cctx.force_err = CFC_ERR_VALIDATION;
   ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
@@ -2177,7 +2177,7 @@ TEST test_room_sync_realtime_sse_and_ws(void) {
 
   /* Dirty local row 7 is protected from remote delete under CLIENT_WINS! */
   local_t.id = 7;
-  local_t.title = (char *)(size_t) "Local Dirty 7";
+  local_t.title = (char *)(size_t)("Local Dirty 7");
   local_t.done = 1;
   local_t.updated_at = (int64_t)90;
   ASSERT_EQ(CFC_OK, cfc_room_dao_update(dao, &local_t));
@@ -2352,7 +2352,7 @@ static CFC_NO_DISCARD cfc_error_e run_sync_oom_workload(void) {
 
   jstr = NULL;
   t.id = 1;
-  t.title = (char *)(size_t) "OOM";
+  t.title = (char *)(size_t)("OOM");
   t.done = 1;
   t.updated_at = (int64_t)10;
   rc = cfc_room_json_entity_to_string(&g_sync_task_meta, NULL, NULL, &t, &jstr);
@@ -2722,7 +2722,7 @@ static CFC_NO_DISCARD cfc_error_e run_sync_sql_proxy_workload(void) {
 
   /* Seed one clean row id=10 before enabling proxy failures */
   t.id = 10;
-  t.title = (char *)(size_t) "Base";
+  t.title = (char *)(size_t)("Base");
   t.done = false;
   t.updated_at = (int64_t)10;
   rc = cfc_room_dao_insert(dao, &t);
@@ -2775,7 +2775,7 @@ static CFC_NO_DISCARD cfc_error_e run_sync_sql_proxy_workload(void) {
   }
 
   t.id = -5;
-  t.title = (char *)(size_t) "Neg";
+  t.title = (char *)(size_t)("Neg");
   rc = cfc_room_dao_insert(dao, &t);
   if (rc != CFC_OK) {
     goto cleanup;
@@ -2786,7 +2786,7 @@ static CFC_NO_DISCARD cfc_error_e run_sync_sql_proxy_workload(void) {
   }
 
   t.id = 10;
-  t.title = (char *)(size_t) "Edited 10";
+  t.title = (char *)(size_t)("Edited 10");
   rc = cfc_room_dao_update(dao, &t);
   if (rc != CFC_OK) {
     goto cleanup;
@@ -2836,7 +2836,7 @@ static CFC_NO_DISCARD cfc_error_e run_sync_sql_proxy_workload(void) {
   /* Pull inside an active outer transaction (`db->tx_depth > 0`) with a dirty
    * local row resolved via USE_MERGED! */
   t.id = 20;
-  t.title = (char *)(size_t) "Dirty 20";
+  t.title = (char *)(size_t)("Dirty 20");
   rc = cfc_room_dao_update(dao, &t);
   if (rc != CFC_OK) {
     goto cleanup;
@@ -2881,7 +2881,7 @@ static CFC_NO_DISCARD cfc_error_e run_sync_sql_proxy_workload(void) {
     goto cleanup;
   }
   t.id = 11;
-  t.title = (char *)(size_t) "Reassign";
+  t.title = (char *)(size_t)("Reassign");
   rc = cfc_room_dao_insert(dao, &t);
   if (rc != CFC_OK) {
     goto cleanup;
@@ -2901,7 +2901,7 @@ static CFC_NO_DISCARD cfc_error_e run_sync_sql_proxy_workload(void) {
 
   /* 409 SERVER_WINS with JSON body, then 409 SERVER_WINS with empty body */
   t.id = 111;
-  t.title = (char *)(size_t) "LocalEdit";
+  t.title = (char *)(size_t)("LocalEdit");
   rc = cfc_room_dao_update(dao, &t);
   if (rc != CFC_OK) {
     goto cleanup;
@@ -2937,7 +2937,7 @@ static CFC_NO_DISCARD cfc_error_e run_sync_sql_proxy_workload(void) {
 
   /* 500 failing push -> populates non-NULL last_error -> get_outbox_entry */
   t.id = 112;
-  t.title = (char *)(size_t) "Fail500";
+  t.title = (char *)(size_t)("Fail500");
   rc = cfc_room_dao_insert(dao, &t);
   if (rc != CFC_OK) {
     goto cleanup;
@@ -2967,8 +2967,8 @@ static CFC_NO_DISCARD cfc_error_e run_sync_sql_proxy_workload(void) {
   if (rc != CFC_OK) {
     goto cleanup;
   }
-  sn.id = (char *)(size_t) "npk1";
-  sn.body = (char *)(size_t) "nb";
+  sn.id = (char *)(size_t)("npk1");
+  sn.body = (char *)(size_t)("nb");
   sn.updated_at = 1;
   rc = cfc_room_dao_insert(ndao, &sn);
   if (rc != CFC_OK) {
@@ -3142,7 +3142,7 @@ TEST test_room_sync_exhaustive_branch_and_driver_sweeps(void) {
               c_orm_set_allocators(test_orm_fail_malloc, c_orm_default_realloc,
                                    c_orm_default_free));
     t.id = 1;
-    t.title = (char *)(size_t) "OomStr";
+    t.title = (char *)(size_t)("OomStr");
     g_orm_oom_enabled = 1;
     g_orm_oom_countdown = 0;
     ASSERT_EQ(CFC_ERR_NOMEM, cfc_room_json_entity_to_string(
@@ -3387,7 +3387,7 @@ TEST test_room_sync_final_100_percent_branches(void) {
     n.id = NULL;
     ASSERT_EQ(CFC_ERR_INVAL, cfc_room_sync_extract_pk_text(
                                  &g_sync_note_meta, &n, buf, sizeof(buf)));
-    n.id = (char *)(size_t) "";
+    n.id = (char *)(size_t)("");
     ASSERT_EQ(CFC_ERR_INVAL, cfc_room_sync_extract_pk_text(
                                  &g_sync_note_meta, &n, buf, sizeof(buf)));
 
@@ -3447,7 +3447,7 @@ TEST test_room_sync_final_100_percent_branches(void) {
     ASSERT_EQ(CFC_OK, cfc_room_sync_create(dao, &cfg, &sync));
 
     it.id = (int64_t)55;
-    it.updated_at = (char *)(size_t) "2026-01-01";
+    it.updated_at = (char *)(size_t)("2026-01-01");
     ASSERT_EQ(CFC_OK, cfc_room_dao_insert(dao, &it));
 
     /* Push 409 on INT64 PK -> LWW compares fallback local_updated_at (> 0) vs 0
@@ -3613,12 +3613,12 @@ TEST test_room_sync_final_100_percent_branches(void) {
     nsync = NULL;
     ASSERT_EQ(CFC_OK, cfc_room_sync_create(ndao, &cfg, &nsync));
     memset(&bad_note, 0, sizeof(bad_note));
-    bad_note.id = (char *)(size_t) "";
+    bad_note.id = (char *)(size_t)("");
     ASSERT_EQ(CFC_ERR_INVAL, cfc_room_sync_on_dao_entities(
                                  ndao, &bad_note, 1u, CFC_ROOM_MUT_CREATE));
 
-    bad_note.id = (char *)(size_t) "n1";
-    bad_note.body = (char *)(size_t) "ok";
+    bad_note.id = (char *)(size_t)("n1");
+    bad_note.body = (char *)(size_t)("ok");
     ASSERT_EQ(CFC_OK, cfc_room_dao_insert(ndao, &bad_note));
     ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
     hctx.steps[0].status_code = 200;
@@ -3686,8 +3686,8 @@ TEST test_room_sync_final_100_percent_branches(void) {
 
     /* access_token == NULL & refresh_token == NULL -> CFC_ERR_AUTH */
     ASSERT_EQ(CFC_ERR_AUTH, cfc_room_sync_pull(sync));
-    tok.access_token = (char *)(size_t) "";
-    tok.refresh_token = (char *)(size_t) "";
+    tok.access_token = (char *)(size_t)("");
+    tok.refresh_token = (char *)(size_t)("");
     ASSERT_EQ(CFC_ERR_AUTH, cfc_room_sync_pull(sync));
 
     /* Special chars in refresh_token + non-empty scopes + NULL client_id/secret
@@ -3784,7 +3784,7 @@ TEST test_room_sync_final_100_percent_branches(void) {
 
     for (k = 1; k <= 6; ++k) {
       t.id = (int32_t)k;
-      t.title = (char *)(size_t) "Bulk";
+      t.title = (char *)(size_t)("Bulk");
       t.done = false;
       t.updated_at = (int64_t)k;
       ASSERT_EQ(CFC_OK, cfc_room_dao_insert(dao, &t));
@@ -3899,7 +3899,7 @@ TEST test_room_sync_final_100_percent_branches(void) {
 
     /* Realtime apply_remote_entity: UNRESOLVED, USE_CLIENT, and USE_MERGED */
     t.id = 2;
-    t.title = (char *)(size_t) "DirtyRT";
+    t.title = (char *)(size_t)("DirtyRT");
     ASSERT_EQ(CFC_OK, cfc_room_dao_update(dao, &t));
     {
       const char *rt_up =
@@ -4074,7 +4074,7 @@ TEST test_room_sync_final_100_percent_branches(void) {
 
     /* INT64 updated_at LWW conflict on g_sync_task_meta (557-559) */
     t.id = 1;
-    t.title = (char *)(size_t) "LWW64";
+    t.title = (char *)(size_t)("LWW64");
     t.done = false;
     t.updated_at = (int64_t)100;
     ASSERT_EQ(CFC_OK, cfc_room_dao_insert(dao, &t));
@@ -4151,7 +4151,7 @@ TEST test_room_sync_final_100_percent_branches(void) {
     {
       char *saved_url;
       saved_url = sync->collection_url;
-      sync->collection_url = (char *)(size_t) "/";
+      sync->collection_url = (char *)(size_t)("/");
       ASSERT_EQ(CFC_OK, cfc_room_dao_update(dao, &t));
       ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
       hctx.steps[0].status_code = 200;
@@ -4164,7 +4164,7 @@ TEST test_room_sync_final_100_percent_branches(void) {
     /* Mid-loop cancel via clock countdown: 2-item push (3112-3117) & 2-page
      * pull (3397-3398) */
     t.id = 2;
-    t.title = (char *)(size_t) "Two";
+    t.title = (char *)(size_t)("Two");
     ASSERT_EQ(CFC_OK, cfc_room_dao_insert(dao, &t));
     t.id = 1;
     ASSERT_EQ(CFC_OK, cfc_room_dao_update(dao, &t));
@@ -4318,7 +4318,7 @@ TEST test_room_sync_final_100_percent_branches(void) {
       ASSERT_EQ(CFC_OK,
                 cfc_room_db_execute(db, "DELETE FROM _cfc_room_sync_outbox;"));
       t.id = 2;
-      t.title = (char *)(size_t) "UpdOom";
+      t.title = (char *)(size_t)("UpdOom");
       t.done = false;
       t.updated_at = (int64_t)10;
       ASSERT_EQ(CFC_OK, cfc_room_dao_upsert(dao, &t));
@@ -4356,7 +4356,7 @@ TEST test_room_sync_final_100_percent_branches(void) {
       ASSERT_EQ(CFC_OK,
                 cfc_room_db_execute(db, "DELETE FROM _cfc_room_sync_outbox;"));
       t.id = 2;
-      t.title = (char *)(size_t) "DirtyPullOom";
+      t.title = (char *)(size_t)("DirtyPullOom");
       ASSERT_EQ(CFC_OK, cfc_room_dao_upsert(dao, &t));
       ASSERT_EQ(CFC_OK, cfc_room_sync_record_updated(sync, "2"));
       ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
@@ -4420,6 +4420,123 @@ static CFC_NO_DISCARD cfc_error_e midpage_fail_conflict_resolver(
 }
 
 /**
+ * @brief Extended task entity carrying a reflected non-DB heap string field.
+ */
+typedef struct sync_ext_task {
+  int32_t id;
+  char *title;
+  bool done;
+  int64_t updated_at;
+  char *extra_tag;
+} sync_ext_task_t;
+
+/** @brief Custom allocator fault context for Room Sync `free_fn` percolation.
+ */
+typedef struct sync_fault_alloc_ctx {
+  cfc_error_e free_err;
+} sync_fault_alloc_ctx_t;
+
+static CFC_NO_DISCARD cfc_error_e sync_fault_malloc_cb(void *ctx, size_t size,
+                                                       void **out_ptr) {
+  void *p;
+  if (ctx == NULL && size == 0u) {
+    /* allow */
+  }
+  p = malloc(size > 0u ? size : 1u);
+  if (p == NULL) {
+    return CFC_ERR_NOMEM;
+  }
+  *out_ptr = p;
+  return CFC_OK;
+}
+
+static CFC_NO_DISCARD cfc_error_e sync_fault_realloc_cb(void *ctx, void *ptr,
+                                                        size_t new_size,
+                                                        void **out_ptr) {
+  void *p;
+  if (ctx == NULL && new_size == 0u) {
+    /* allow */
+  }
+  p = realloc(ptr, new_size > 0u ? new_size : 1u);
+  if (p == NULL) {
+    return CFC_ERR_NOMEM;
+  }
+  *out_ptr = p;
+  return CFC_OK;
+}
+
+static CFC_NO_DISCARD cfc_error_e sync_fault_free_cb(void *ctx, void *ptr) {
+  sync_fault_alloc_ctx_t *fctx;
+  fctx = (sync_fault_alloc_ctx_t *)ctx;
+  free(ptr);
+  if (fctx != NULL && fctx->free_err != CFC_OK) {
+    return fctx->free_err;
+  }
+  return CFC_OK;
+}
+
+/** @brief Conflict resolver populating both DB and reflected `extra_tag`. */
+static CFC_NO_DISCARD cfc_error_e ext_task_merge_resolver(
+    cfc_room_sync_t *sync, const char *pk_text, const void *local_entity,
+    const void *server_entity, void *out_merged_entity, void *userdata,
+    cfc_room_conflict_resolution_e *out_resolution) {
+  sync_ext_task_t *mt;
+  cfc_error_e rc;
+
+  if (sync == NULL || pk_text == NULL || local_entity == NULL ||
+      server_entity == NULL || userdata != NULL) {
+    /* allow */
+  }
+  *out_resolution = CFC_RESOLVE_USE_MERGED;
+  mt = (sync_ext_task_t *)out_merged_entity;
+  mt->id = 1;
+  mt->done = true;
+  mt->updated_at = (int64_t)999;
+  rc = cfc_strdup(NULL, "MergedExtTitle", &mt->title);
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  return cfc_strdup(NULL, "MergedExtTag", &mt->extra_tag);
+}
+
+/** @brief State for pending_dirty_count_signal failing effect probe. */
+typedef struct sync_pending_probe {
+  cfc_signal_t *sig;
+  int runs;
+  int fail_at;
+} sync_pending_probe_t;
+
+static CFC_NO_DISCARD cfc_error_e sync_pending_fail_eff_cb(void *userdata) {
+  sync_pending_probe_t *pr;
+  int32_t v;
+  cfc_error_e rc;
+
+  pr = (sync_pending_probe_t *)userdata;
+  v = 0;
+  rc = cfc_signal_int32_get(pr->sig, &v);
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  pr->runs += 1;
+  if (pr->fail_at > 0 && pr->runs == pr->fail_at) {
+    return CFC_ERR_IO;
+  }
+  return CFC_OK;
+}
+
+static CFC_NO_DISCARD cfc_error_e
+sync_count_invalidation_cb(cfc_room_db_t *db, const char *const *tables,
+                           size_t num_tables, void *userdata) {
+  int *hits;
+  if (db == NULL || tables == NULL || num_tables == 0u) {
+    return CFC_ERR_INVAL;
+  }
+  hits = (int *)userdata;
+  *hits += 1;
+  return CFC_OK;
+}
+
+/**
  * @brief Regression tests for mid-object reflection cleanup, mid-page pull
  * transaction rollback, and `cfc_room_dao_delete_all` outbox rollback.
  */
@@ -4478,12 +4595,12 @@ TEST test_room_sync_cleanup_and_tx_rollback_regressions(void) {
   ASSERT_EQ(CFC_OK, cfc_room_dao_create(db, &g_sync_task_meta, &dao));
 
   t.id = 1;
-  t.title = (char *)(size_t) "Orig1";
+  t.title = (char *)(size_t)("Orig1");
   t.done = false;
   t.updated_at = (int64_t)10;
   ASSERT_EQ(CFC_OK, cfc_room_dao_insert(dao, &t));
   t.id = 2;
-  t.title = (char *)(size_t) "Orig2";
+  t.title = (char *)(size_t)("Orig2");
   ASSERT_EQ(CFC_OK, cfc_room_dao_insert(dao, &t));
 
   ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
@@ -4499,10 +4616,10 @@ TEST test_room_sync_cleanup_and_tx_rollback_regressions(void) {
 
   /* Mark rows 1 & 2 dirty (`LOCAL_CREATED` via update -> `LOCAL_UPDATED`) */
   t.id = 1;
-  t.title = (char *)(size_t) "Dirty1";
+  t.title = (char *)(size_t)("Dirty1");
   ASSERT_EQ(CFC_OK, cfc_room_dao_update(dao, &t));
   t.id = 2;
-  t.title = (char *)(size_t) "Dirty2";
+  t.title = (char *)(size_t)("Dirty2");
   ASSERT_EQ(CFC_OK, cfc_room_dao_update(dao, &t));
 
   /* Pull page has: row 1 (USE_MERGED), row 3 (new row), row 2 (CFC_ERR_IO)! */
@@ -4553,6 +4670,206 @@ TEST test_room_sync_cleanup_and_tx_rollback_regressions(void) {
   ASSERT_EQ(CFC_OK, cfc_room_sync_destroy(&sync));
   ASSERT_EQ(CFC_OK, cfc_room_dao_destroy(&dao));
   ASSERT_EQ(CFC_OK, cfc_room_db_close(&db));
+
+  /* 4. Reflected non-DB field cleanup across pull, 2xx push, 409 push, & RT */
+  {
+    struct cdd_field_info efields[5];
+    struct cdd_type_info etype;
+    c_orm_table_meta_t ext_meta;
+    cfc_room_db_t *edb;
+    cfc_room_dao_t *edao;
+    cfc_room_sync_t *esync;
+    cfc_room_sync_config_t ecfg;
+    sync_ext_task_t et;
+
+    memset(efields, 0, sizeof(efields));
+    ASSERT_EQ(CFC_OK, init_task_reflect_type(efields, &etype));
+    efields[4].name = "extra_tag";
+    efields[4].wire_name = "extra_tag";
+    efields[4].de_wire_name = "extra_tag";
+    efields[4].kind = CDD_FIELD_KIND_STRING;
+    efields[4].offset = offsetof(sync_ext_task_t, extra_tag);
+    efields[4].size = sizeof(char *);
+    efields[4].is_pointer = 1;
+    efields[4].is_nullable = 1;
+    etype.size = sizeof(sync_ext_task_t);
+    etype.n_fields = 5u;
+
+    ext_meta = g_sync_task_meta;
+    ext_meta.struct_size = sizeof(sync_ext_task_t);
+
+    edb = NULL;
+    ASSERT_EQ(CFC_OK, cfc_room_db_open_sqlite(":memory:", &edb));
+    ASSERT_EQ(CFC_OK, cfc_room_db_execute(edb, k_tasks_ddl));
+    edao = NULL;
+    ASSERT_EQ(CFC_OK, cfc_room_dao_create(edb, &ext_meta, &edao));
+
+    ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
+    memset(&ecfg, 0, sizeof(ecfg));
+    ecfg.http_client = &client;
+    ecfg.collection_url = "https://api.example.test/v1/tasks";
+    ecfg.json_codec.reflect_type = &etype;
+    ecfg.conflict_policy = CFC_CONFLICT_CUSTOM;
+    ecfg.conflict_resolver_fn = ext_task_merge_resolver;
+    ecfg.clock_fn = test_clock_cb;
+    esync = NULL;
+    ASSERT_EQ(CFC_OK, cfc_room_sync_create(edao, &ecfg, &esync));
+
+    memset(&et, 0, sizeof(et));
+    et.id = 1;
+    et.title = (char *)(size_t)("LocalExt1");
+    et.updated_at = (int64_t)10;
+    ASSERT_EQ(CFC_OK, cfc_room_dao_insert(edao, &et));
+
+    hctx.steps[0].status_code = 200;
+    hctx.steps[0].body =
+        "{\"items\":["
+        "{\"id\":1,\"title\":\"Srv1\",\"done\":false,\"updated_at\":20,"
+        "\"extra_tag\":\"pull_reflected_1\"},"
+        "{\"id\":2,\"title\":\"Srv2\",\"done\":true,\"updated_at\":30,"
+        "\"extra_tag\":\"pull_reflected_2\"}],"
+        "\"next_cursor\":null}";
+    hctx.step_count = 1u;
+    ASSERT_EQ(CFC_OK, cfc_room_sync_pull(esync));
+
+    ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
+    hctx.steps[0].status_code = 409;
+    hctx.steps[0].body =
+        "{\"id\":1,\"title\":\"ConflictSrv\",\"done\":false,\"updated_at\":40,"
+        "\"extra_tag\":\"conflict_reflected\"}";
+    hctx.steps[1].status_code = 200;
+    hctx.steps[1].body =
+        "{\"id\":1,\"title\":\"CanonSrv\",\"done\":true,\"updated_at\":50,"
+        "\"extra_tag\":\"push200_reflected\"}";
+    hctx.step_count = 2u;
+    ASSERT_EQ(CFC_OK, cfc_room_sync_push(esync));
+
+    {
+      const char *rt_up = "{\"action\":\"upsert\",\"etag\":\"e3\",\"entity\":{"
+                          "\"id\":3,\"title\":\"Rt3\",\"done\":true,"
+                          "\"updated_at\":60,\"extra_tag\":\"rt_reflected\"}}";
+      ASSERT_EQ(CFC_OK, cfc_room_sync_handle_realtime_json(esync, rt_up,
+                                                           strlen(rt_up)));
+    }
+
+    ASSERT_EQ(CFC_OK, cfc_room_sync_destroy(&esync));
+    ASSERT_EQ(CFC_OK, cfc_room_dao_destroy(&edao));
+    ASSERT_EQ(CFC_OK, cfc_room_db_close(&edb));
+  }
+
+  /* 5. Remote delete notifies InvalidationTracker even if pending signal fails,
+   * and custom allocator free_fn errors percolate across push/pull/oauth2 */
+  {
+    sync_fault_alloc_ctx_t fctx;
+    cfc_allocator_t bad_alloc;
+    cfc_room_config_t db_cfg;
+    cfc_room_db_t *fdb;
+    cfc_room_dao_t *fdao;
+    cfc_room_sync_t *fsync;
+    cfc_room_sync_config_t fcfg;
+    c_orm_oauth2_token_t tok;
+    cfc_signal_t *pend_sig;
+    sync_pending_probe_t probe;
+    cfc_effect_t *peff;
+    const char *watch_t[1];
+    const char *rt_del;
+    uint64_t sub_id;
+    int obs_hits;
+
+    memset(&fctx, 0, sizeof(fctx));
+    bad_alloc.ctx = &fctx;
+    bad_alloc.malloc_fn = sync_fault_malloc_cb;
+    bad_alloc.realloc_fn = sync_fault_realloc_cb;
+    bad_alloc.free_fn = sync_fault_free_cb;
+
+    memset(&db_cfg, 0, sizeof(db_cfg));
+    db_cfg.db_path = ":memory:";
+    db_cfg.allocator = &bad_alloc;
+    fdb = NULL;
+    ASSERT_EQ(CFC_OK, cfc_room_db_open(&db_cfg, &fdb));
+    ASSERT_EQ(CFC_OK, cfc_room_db_execute(fdb, k_tasks_ddl));
+    fdao = NULL;
+    ASSERT_EQ(CFC_OK, cfc_room_dao_create(fdb, &g_sync_task_meta, &fdao));
+
+    memset(&tok, 0, sizeof(tok));
+    ASSERT_EQ(CFC_OK, cfc_strdup(NULL, "init_access", &tok.access_token));
+    ASSERT_EQ(CFC_OK, cfc_strdup(NULL, "init_refresh", &tok.refresh_token));
+    tok.expires_in = 3600;
+    tok.created_at = 1000;
+
+    ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
+    memset(&fcfg, 0, sizeof(fcfg));
+    fcfg.http_client = &client;
+    fcfg.collection_url = "https://api.example.test/v1/tasks";
+    fcfg.oauth2_token = &tok;
+    fcfg.oauth2_refresh_url = "https://api.example.test/oauth/token";
+    fcfg.conflict_policy = CFC_CONFLICT_SERVER_WINS;
+    fcfg.clock_fn = test_clock_cb;
+
+    fsync = NULL;
+    ASSERT_EQ(CFC_OK, cfc_room_sync_create(fdao, &fcfg, &fsync));
+
+    memset(&t, 0, sizeof(t));
+    t.id = 10;
+    t.title = (char *)(size_t)("DelMe");
+    t.updated_at = (int64_t)10;
+    ASSERT_EQ(CFC_OK, cfc_room_dao_insert(fdao, &t));
+
+    watch_t[0] = "tasks";
+    obs_hits = 0;
+    sub_id = 0u;
+    ASSERT_EQ(CFC_OK, cfc_room_invalidation_subscribe(
+                          fdb, watch_t, 1u, sync_count_invalidation_cb,
+                          &obs_hits, &sub_id));
+    ASSERT_EQ(CFC_OK,
+              cfc_room_sync_get_pending_dirty_count_signal(fsync, &pend_sig));
+    memset(&probe, 0, sizeof(probe));
+    probe.sig = pend_sig;
+    probe.fail_at = 2;
+    peff = NULL;
+    ASSERT_EQ(CFC_OK, cfc_effect_create(sync_pending_fail_eff_cb, NULL, &probe,
+                                        NULL, NULL, &peff));
+    rt_del = "{\"action\":\"delete\",\"id\":10}";
+    ASSERT_EQ(CFC_ERR_IO, cfc_room_sync_handle_realtime_json(fsync, rt_del,
+                                                             strlen(rt_del)));
+    ASSERT_EQ(1, obs_hits);
+    ASSERT_EQ(CFC_OK, cfc_effect_destroy(&peff));
+    ASSERT_EQ(CFC_OK, cfc_room_invalidation_unsubscribe(fdb, sub_id));
+
+    t.id = 11;
+    t.title = (char *)(size_t)("PushFreeErr");
+    ASSERT_EQ(CFC_OK, cfc_room_dao_insert(fdao, &t));
+    ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
+    hctx.steps[0].status_code = 401;
+    hctx.steps[0].body = "{\"err\":\"expired\"}";
+    hctx.steps[1].status_code = 200;
+    hctx.steps[1].body =
+        "{\"access_token\":\"new_acc\",\"refresh_token\":\"new_ref\","
+        "\"expires_in\":3600}";
+    hctx.steps[2].status_code = 200;
+    hctx.steps[2].body =
+        "{\"id\":11,\"title\":\"PushFreeErr\",\"done\":false,\"updated_at\":1}";
+    hctx.step_count = 3u;
+
+    fctx.free_err = CFC_ERR_IO;
+    ASSERT_EQ(CFC_ERR_IO, cfc_room_sync_push(fsync));
+
+    ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
+    hctx.steps[0].status_code = 200;
+    hctx.steps[0].body =
+        "{\"items\":[{\"id\":12,\"title\":\"PullFreeErr\",\"done\":true,"
+        "\"updated_at\":2}],\"next_cursor\":null}";
+    hctx.step_count = 1u;
+    ASSERT_EQ(CFC_ERR_IO, cfc_room_sync_pull(fsync));
+
+    fctx.free_err = CFC_OK;
+    ASSERT_EQ(CFC_OK, cfc_room_sync_destroy(&fsync));
+    ASSERT_EQ(CFC_OK, cfc_free_ptr(tok.access_token));
+    ASSERT_EQ(CFC_OK, cfc_free_ptr(tok.refresh_token));
+    ASSERT_EQ(CFC_OK, cfc_room_dao_destroy(&fdao));
+    ASSERT_EQ(CFC_OK, cfc_room_db_close(&fdb));
+  }
+
   PASS();
 }
 

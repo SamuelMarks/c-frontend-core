@@ -15,6 +15,10 @@
 #endif
 /* clang-format on */
 
+#ifdef __cplusplus
+extern "C" {
+#endif /* __cplusplus */
+
 /**
  * @brief Internal persisted value type tag for `_cfc_preferences` and JSON.
  */
@@ -189,5 +193,9 @@ cfc_pref_find_entry_destroy(const cfc_preferences_t *prefs, const char *key,
  */
 CFC_NO_DISCARD cfc_error_e cfc_pref_apply_owner_only_perms(
     const cfc_allocator_t *alloc, const char *utf8_path);
+
+#ifdef __cplusplus
+}
+#endif /* __cplusplus */
 
 #endif /* CFC_PREFERENCES_INTERNAL_H */

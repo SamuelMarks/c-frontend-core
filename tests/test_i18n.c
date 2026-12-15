@@ -409,6 +409,12 @@ TEST test_i18n_catalogs_fallback_and_io_errors(void) {
             cfc_i18n_load_catalog_json(i18n, "en", "{\"num\":42}"));
   ASSERT_EQ(CFC_ERR_PARSE, cfc_i18n_load_catalog_json(
                                i18n, "en", "{\"nested\":{\"arr\":[]}}"));
+  /* Atomic pre-flight validation ensures malformed multi-key JSON does not
+   * create or partially populate a new locale catalog */
+  ASSERT_EQ(CFC_ERR_PARSE, cfc_i18n_load_catalog_json(
+                               i18n, "de", "{\"good\":\"Hallo\",\"bad\":42}"));
+  ASSERT_EQ(CFC_OK, cfc_i18n_set_locale(i18n, "de"));
+  ASSERT_EQ(CFC_ERR_NOT_FOUND, cfc_i18n_get(i18n, "good", &val));
 
   /* File I/O error branches on cfc_i18n_load_catalog_file */
   ASSERT_EQ(CFC_ERR_NOT_FOUND, cfc_i18n_load_catalog_file(
@@ -826,7 +832,7 @@ static CFC_NO_DISCARD cfc_error_e i18n_oom_rtl_only_cb(void *userdata) {
 }
 #endif
 
-static CFC_NO_DISCARD cfc_error_e
+CFC_NO_DISCARD static cfc_error_e
 run_i18n_oom_workload(const char *catalog_file) {
   cfc_i18n_t *def_inst;
   cfc_i18n_t *i18n;

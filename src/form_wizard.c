@@ -493,15 +493,18 @@ CFC_NO_DISCARD cfc_error_e cfc_wizard_reset(cfc_wizard_t *wizard) {
   if (wizard == NULL) {
     return CFC_ERR_INVAL;
   }
+  rc = CFC_OK;
   for (i = 0u; i < wizard->count; ++i) {
     rc = cfc_form_group_reset(wizard->pages[i].group);
     if (rc != CFC_OK) {
-      return rc;
+      goto cleanup;
     }
   }
+
+cleanup:
   wizard->current_index = 0u;
   wizard->is_complete = CFC_FALSE;
-  return cfc_wiz_emit_signals(wizard);
+  return cfc_wiz_emit_acc_destroy(wizard, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_wizard_get_current_index_signal(

@@ -707,13 +707,16 @@ CFC_NO_DISCARD cfc_error_e cfc_form_group_reset(cfc_form_group_t *group) {
   if (group == NULL) {
     return CFC_ERR_INVAL;
   }
+  rc = CFC_OK;
   for (i = 0u; i < group->count; ++i) {
     rc = cfc_fn_reset_node(group->entries[i].node);
     if (rc != CFC_OK) {
-      return rc;
+      goto cleanup;
     }
   }
-  return cfc_fg_refresh_status(group);
+
+cleanup:
+  return cfc_fg_refresh_acc_destroy(group, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_form_group_get_status_signal(
@@ -1237,13 +1240,16 @@ CFC_NO_DISCARD cfc_error_e cfc_form_array_reset(cfc_form_array_t *array) {
   if (array == NULL) {
     return CFC_ERR_INVAL;
   }
+  rc = CFC_OK;
   for (i = 0u; i < array->count; ++i) {
     rc = cfc_fn_reset_node(array->items[i]);
     if (rc != CFC_OK) {
-      return rc;
+      goto cleanup;
     }
   }
-  return cfc_fa_refresh_status(array);
+
+cleanup:
+  return cfc_fa_refresh_acc_destroy(array, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_form_array_get_status_signal(

@@ -642,7 +642,8 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_tx_merge_locked_destroy(
   return CFC_OK;
 }
 
-CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_tx_commit(cfc_room_db_t *db) {
+CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_tx_take_locked_destroy(
+    cfc_room_db_t *db, void **out_copy_raw, size_t *out_words) {
   struct cfc_room_invalidation *inv;
   cfc_error_e rc;
   size_t w;
@@ -650,17 +651,12 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_tx_commit(cfc_room_db_t *db) {
   int has_dirty;
   void *copy_raw;
   uint64_t *dirty_copy;
-  cfc_bool_e is_locked;
 
   inv = &db->invalidation;
-  copy_raw = NULL;
-  rc = cfc_mutex_lock(db->mutex);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  is_locked = CFC_TRUE;
-
   words = inv->bitset_words;
+  *out_copy_raw = NULL;
+  *out_words = words;
+
   has_dirty = 0;
   for (w = 0u; w < words; ++w) {
     if (inv->tx_dirty_stack[0][w] != (uint64_t)0u) {
@@ -669,33 +665,36 @@ CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_tx_commit(cfc_room_db_t *db) {
     }
   }
   if (has_dirty == 0) {
-    goto cleanup;
+    return CFC_OK;
   }
 
+  copy_raw = NULL;
   rc = cfc_alloc_calloc(db->alloc, words, sizeof(uint64_t), &copy_raw);
   if (rc != CFC_OK) {
-    goto cleanup;
+    for (w = 0u; w < words; ++w) {
+      inv->tx_dirty_stack[0][w] = (uint64_t)0u;
+    }
+    return rc;
   }
+
   dirty_copy = (uint64_t *)copy_raw;
   for (w = 0u; w < words; ++w) {
     dirty_copy[w] = inv->tx_dirty_stack[0][w];
     inv->tx_dirty_stack[0][w] = (uint64_t)0u;
   }
+  *out_copy_raw = copy_raw;
+  return CFC_OK;
+}
 
-  is_locked = CFC_FALSE;
-  rc = cfc_mutex_unlock(db->mutex);
-  if (rc != CFC_OK) {
-    goto cleanup;
+CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_tx_flush_taken_destroy(
+    cfc_room_db_t *db, void **io_copy_raw, size_t words, cfc_error_e prev_err) {
+  if (*io_copy_raw == NULL) {
+    return prev_err;
   }
-
-  rc = cfc_room_flush_bits(db, &copy_raw, words);
-  if (rc != CFC_OK) {
-    goto cleanup;
-  }
-
-cleanup:
-  rc = cfc_room_unlock_if_held_destroy(db->mutex, is_locked, rc);
-  return cfc_room_free_acc_destroy(db->alloc, &copy_raw, rc);
+  return cfc_room_free_acc_destroy(
+      db->alloc, io_copy_raw,
+      cfc_room_err_acc_destroy(cfc_room_flush_bits(db, io_copy_raw, words),
+                               prev_err));
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_invalidation_notify_all(cfc_room_db_t *db) {

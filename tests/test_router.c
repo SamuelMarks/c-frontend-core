@@ -1885,6 +1885,24 @@ TEST test_predictive_back_gestures_rtl_signals_and_router(void) {
 /* Test 5: Exhaustive OOM, Free-Fail, View-Ops & Mutex Fault-Injection Matrix */
 /* ========================================================================== */
 
+/** @brief Effect callback failing when router path_signal equals "/b". */
+static CFC_NO_DISCARD cfc_error_e router_path_fail_on_b_eff_cb(void *userdata) {
+  cfc_signal_t *psig;
+  const char *val;
+  cfc_error_e rc;
+
+  psig = (cfc_signal_t *)userdata;
+  val = NULL;
+  rc = cfc_signal_string_get(psig, &val);
+  if (rc != CFC_OK) {
+    return rc;
+  }
+  if (val != NULL && strcmp(val, "/b") == 0) {
+    return CFC_ERR_IO;
+  }
+  return CFC_OK;
+}
+
 /** @brief Sweeps OOM, free-failure, view-ops, and mutex fault branches. */
 TEST test_router_and_predictive_back_oom_and_fault_matrix(void) {
   router_fault_alloc_t fa;
@@ -2240,6 +2258,33 @@ TEST test_router_and_predictive_back_oom_and_fault_matrix(void) {
     vctx.fail_destroy_rc = CFC_ERR_CRYPTO;
     rc = cfc_router_destroy(&r);
     ASSERT_EQ(CFC_ERR_IO, rc);
+  }
+
+  /* path_signal effect error still synchronizes can_go_back_signal */
+  {
+    cfc_router_t *r_sig;
+    cfc_signal_t *r_path_sig;
+    cfc_signal_t *r_back_sig;
+    cfc_effect_t *p_eff;
+    cfc_bool_e back_val;
+
+    ASSERT_EQ(CFC_OK, cfc_router_create(NULL, NULL, &r_sig));
+    ASSERT_EQ(CFC_OK,
+              cfc_router_register(r_sig, "/a", headless_null_factory, NULL));
+    ASSERT_EQ(CFC_OK,
+              cfc_router_register(r_sig, "/b", headless_null_factory, NULL));
+    ASSERT_EQ(CFC_OK, cfc_router_get_path_signal(r_sig, &r_path_sig));
+    ASSERT_EQ(CFC_OK, cfc_router_get_can_go_back_signal(r_sig, &r_back_sig));
+    ASSERT_EQ(CFC_OK, cfc_router_navigate(r_sig, "/a"));
+    p_eff = NULL;
+    ASSERT_EQ(CFC_OK, cfc_effect_create(router_path_fail_on_b_eff_cb, NULL,
+                                        r_path_sig, NULL, NULL, &p_eff));
+    ASSERT_EQ(CFC_ERR_IO, cfc_router_navigate(r_sig, "/b"));
+    back_val = CFC_FALSE;
+    ASSERT_EQ(CFC_OK, cfc_signal_bool_get(r_back_sig, &back_val));
+    ASSERT_EQ(CFC_TRUE, back_val);
+    ASSERT_EQ(CFC_OK, cfc_effect_destroy(&p_eff));
+    ASSERT_EQ(CFC_OK, cfc_router_destroy(&r_sig));
   }
 
 #if defined(CFC_TESTING) && !defined(CFC_SINGLE_THREADED)

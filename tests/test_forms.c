@@ -35,7 +35,7 @@ TEST test_forms_without_signals(void) {
   cfc_form_status_e st;
 
   memset(&val, 0, sizeof(val));
-  val.str_val = (char *)(size_t) "";
+  val.str_val = (char *)(size_t)("");
   ctrl = NULL;
   ASSERT_EQ(CFC_OK,
             cfc_form_control_create(val, CFC_SIGNAL_TYPE_STRING, NULL, &ctrl));
@@ -44,7 +44,7 @@ TEST test_forms_without_signals(void) {
   ASSERT_EQ(CFC_OK, cfc_form_control_get_status(ctrl, &st));
   ASSERT_EQ(CFC_FORM_INVALID, st);
 
-  val.str_val = (char *)(size_t) "hello";
+  val.str_val = (char *)(size_t)("hello");
   ASSERT_EQ(CFC_OK, cfc_form_control_set_value(ctrl, val));
   ASSERT_EQ(CFC_OK, cfc_form_control_get_status(ctrl, &st));
   ASSERT_EQ(CFC_FORM_VALID, st);
@@ -140,12 +140,12 @@ TEST test_builtin_validators_email_and_pattern(void) {
   v.str_val = NULL;
   ASSERT_EQ(CFC_OK, cfc_validator_required(sctrl, v, NULL, &ok, NULL));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "";
+  v.str_val = (char *)(size_t)("");
   ASSERT_EQ(CFC_OK, cfc_validator_required(
-                        sctrl, v, (void *)(size_t) "Need text", &ok, &msg));
+                        sctrl, v, (void *)(size_t)("Need text"), &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
   ASSERT_STR_EQ("Need text", msg);
-  v.str_val = (char *)(size_t) "ok";
+  v.str_val = (char *)(size_t)("ok");
   ASSERT_EQ(CFC_OK, cfc_validator_required(sctrl, v, NULL, &ok, &msg));
   ASSERT_EQ(CFC_TRUE, ok);
   ASSERT(msg == NULL);
@@ -181,7 +181,7 @@ TEST test_builtin_validators_email_and_pattern(void) {
   v.str_val = NULL;
   ASSERT_EQ(CFC_OK, cfc_validator_min_length(sctrl, v, &len_bound, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "abc";
+  v.str_val = (char *)(size_t)("abc");
   ASSERT_EQ(CFC_OK, cfc_validator_min_length(sctrl, v, &len_bound, &ok, &msg));
   ASSERT_EQ(CFC_TRUE, ok);
 
@@ -196,7 +196,7 @@ TEST test_builtin_validators_email_and_pattern(void) {
   v.str_val = NULL;
   ASSERT_EQ(CFC_OK, cfc_validator_max_length(sctrl, v, &len_bound, &ok, &msg));
   ASSERT_EQ(CFC_TRUE, ok);
-  v.str_val = (char *)(size_t) "abcd";
+  v.str_val = (char *)(size_t)("abcd");
   ASSERT_EQ(CFC_OK, cfc_validator_max_length(sctrl, v, &len_bound, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
 
@@ -228,31 +228,31 @@ TEST test_builtin_validators_email_and_pattern(void) {
   v.str_val = NULL;
   ASSERT_EQ(CFC_OK, cfc_validator_range_int32(sctrl, v, &r_i32, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "";
+  v.str_val = (char *)(size_t)("");
   ASSERT_EQ(CFC_OK, cfc_validator_range_int32(sctrl, v, &r_i32, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "+";
+  v.str_val = (char *)(size_t)("+");
   ASSERT_EQ(CFC_OK, cfc_validator_range_int32(sctrl, v, &r_i32, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "-";
+  v.str_val = (char *)(size_t)("-");
   ASSERT_EQ(CFC_OK, cfc_validator_range_int32(sctrl, v, &r_i32, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "12x";
+  v.str_val = (char *)(size_t)("12x");
   ASSERT_EQ(CFC_OK, cfc_validator_range_int32(sctrl, v, &r_i32, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "12 ";
+  v.str_val = (char *)(size_t)("12 ");
   ASSERT_EQ(CFC_OK, cfc_validator_range_int32(sctrl, v, &r_i32, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "9223372036854775808";
+  v.str_val = (char *)(size_t)("9223372036854775808");
   ASSERT_EQ(CFC_OK, cfc_validator_range_int32(sctrl, v, &r_i32, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "-9223372036854775808";
+  v.str_val = (char *)(size_t)("-9223372036854775808");
   ASSERT_EQ(CFC_OK, cfc_validator_range_int32(sctrl, v, &r_i32, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "+12";
+  v.str_val = (char *)(size_t)("+12");
   ASSERT_EQ(CFC_OK, cfc_validator_range_int32(sctrl, v, &r_i32, &ok, &msg));
   ASSERT_EQ(CFC_TRUE, ok);
-  v.str_val = (char *)(size_t) "-5";
+  v.str_val = (char *)(size_t)("-5");
   ASSERT_EQ(CFC_OK, cfc_validator_range_int32(sctrl, v, &r_i32, &ok, &msg));
   ASSERT_EQ(CFC_TRUE, ok);
 
@@ -286,19 +286,19 @@ TEST test_builtin_validators_email_and_pattern(void) {
   v.str_val = NULL;
   ASSERT_EQ(CFC_OK, cfc_validator_range_float64(sctrl, v, &r_f64, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "";
+  v.str_val = (char *)(size_t)("");
   ASSERT_EQ(CFC_OK, cfc_validator_range_float64(sctrl, v, &r_f64, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "bad";
+  v.str_val = (char *)(size_t)("bad");
   ASSERT_EQ(CFC_OK, cfc_validator_range_float64(sctrl, v, &r_f64, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "1.5z";
+  v.str_val = (char *)(size_t)("1.5z");
   ASSERT_EQ(CFC_OK, cfc_validator_range_float64(sctrl, v, &r_f64, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "1e5000";
+  v.str_val = (char *)(size_t)("1e5000");
   ASSERT_EQ(CFC_OK, cfc_validator_range_float64(sctrl, v, &r_f64, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "9.75";
+  v.str_val = (char *)(size_t)("9.75");
   ASSERT_EQ(CFC_OK, cfc_validator_range_float64(sctrl, v, &r_f64, &ok, &msg));
   ASSERT_EQ(CFC_TRUE, ok);
 
@@ -307,7 +307,7 @@ TEST test_builtin_validators_email_and_pattern(void) {
   ASSERT_EQ(CFC_ERR_INVAL, cfc_validator_email(sctrl, v, NULL, NULL, &msg));
   ASSERT_EQ(CFC_ERR_INVAL, cfc_validator_email(ictrl, v, NULL, &ok, &msg));
 
-  v.str_val = (char *)(size_t) "first.last+tag@sub-1.example.co.nz";
+  v.str_val = (char *)(size_t)("first.last+tag@sub-1.example.co.nz");
   ASSERT_EQ(CFC_OK, cfc_validator_email(sctrl, v, NULL, &ok, &msg));
   ASSERT_EQ(CFC_TRUE, ok);
 
@@ -335,7 +335,7 @@ TEST test_builtin_validators_email_and_pattern(void) {
     for (k = 0u; k < sizeof(k_bad_emails) / sizeof(k_bad_emails[0]); ++k) {
       v.str_val = (char *)(size_t)k_bad_emails[k];
       ASSERT_EQ(CFC_OK, cfc_validator_email(
-                            sctrl, v, (void *)(size_t) "Bad mail", &ok, &msg));
+                            sctrl, v, (void *)(size_t)("Bad mail"), &ok, &msg));
       ASSERT_EQ(CFC_FALSE, ok);
       ASSERT_STR_EQ("Bad mail", msg);
     }
@@ -403,23 +403,23 @@ TEST test_builtin_validators_email_and_pattern(void) {
   ASSERT_EQ(CFC_FALSE, ok);
 
   ASSERT_EQ(CFC_ERR_INVAL,
-            cfc_validator_pattern(NULL, v, (void *)(size_t) "^a$", &ok, &msg));
+            cfc_validator_pattern(NULL, v, (void *)(size_t)("^a$"), &ok, &msg));
   ASSERT_EQ(CFC_ERR_INVAL, cfc_validator_pattern(sctrl, v, NULL, &ok, &msg));
   ASSERT_EQ(CFC_ERR_INVAL, cfc_validator_pattern(
-                               sctrl, v, (void *)(size_t) "^a$", NULL, &msg));
-  ASSERT_EQ(CFC_ERR_INVAL,
-            cfc_validator_pattern(ictrl, v, (void *)(size_t) "^a$", &ok, &msg));
+                               sctrl, v, (void *)(size_t)("^a$"), NULL, &msg));
+  ASSERT_EQ(CFC_ERR_INVAL, cfc_validator_pattern(
+                               ictrl, v, (void *)(size_t)("^a$"), &ok, &msg));
 
   v.str_val = NULL;
-  ASSERT_EQ(CFC_OK, cfc_validator_pattern(sctrl, v, (void *)(size_t) "^\\d+$",
+  ASSERT_EQ(CFC_OK, cfc_validator_pattern(sctrl, v, (void *)(size_t)("^\\d+$"),
                                           &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "12345";
-  ASSERT_EQ(CFC_OK, cfc_validator_pattern(sctrl, v, (void *)(size_t) "^\\d+$",
+  v.str_val = (char *)(size_t)("12345");
+  ASSERT_EQ(CFC_OK, cfc_validator_pattern(sctrl, v, (void *)(size_t)("^\\d+$"),
                                           &ok, &msg));
   ASSERT_EQ(CFC_TRUE, ok);
   ASSERT_EQ(CFC_ERR_PARSE, cfc_validator_pattern(
-                               sctrl, v, (void *)(size_t) "[bad", &ok, &msg));
+                               sctrl, v, (void *)(size_t)("[bad"), &ok, &msg));
 
   ASSERT_EQ(CFC_OK, cfc_form_control_destroy(&f64ctrl));
   ASSERT_EQ(CFC_OK, cfc_form_control_destroy(&f32ctrl));
@@ -688,7 +688,7 @@ TEST test_form_control_cva_debounce_and_async_tickets(void) {
   cfg.ui_dispatcher.ui_ctx = &uiq;
   cfg.ui_dispatcher.dispatch_fn = mock_post_to_ui;
 
-  v.str_val = (char *)(size_t) "initial";
+  v.str_val = (char *)(size_t)("initial");
   ASSERT_EQ(CFC_OK,
             cfc_form_control_create(v, CFC_SIGNAL_TYPE_STRING, &cfg, &ctrl));
 
@@ -751,7 +751,7 @@ TEST test_form_control_cva_debounce_and_async_tickets(void) {
 
   /* Model -> View: even with echo_back_on_write == CFC_TRUE, write_count
    * increments by EXACTLY 1 (no infinite recursion!) */
-  v.str_val = (char *)(size_t) "from_model";
+  v.str_val = (char *)(size_t)("from_model");
   ASSERT_EQ(CFC_OK, cfc_form_control_patch_value(ctrl, v));
   ASSERT_EQ(2, widget.write_count);
   ASSERT_STR_EQ("from_model", widget.text);
@@ -763,7 +763,7 @@ TEST test_form_control_cva_debounce_and_async_tickets(void) {
 
   /* View -> Model: user typing in widget updates control WITHOUT calling
    * write_value_fn back onto widget! */
-  v.str_val = (char *)(size_t) "from_view";
+  v.str_val = (char *)(size_t)("from_view");
   ASSERT_EQ(CFC_OK, widget.on_change(v, widget.change_ud));
   ASSERT_EQ(2, widget.write_count);
   ASSERT_EQ(CFC_OK, cfc_form_control_get_value(ctrl, &got_v));
@@ -802,13 +802,20 @@ TEST test_form_control_cva_debounce_and_async_tickets(void) {
   ASSERT_EQ(CFC_OK, cfc_form_control_get_status(ctrl, &st));
   ASSERT_EQ(CFC_FORM_VALID, st);
 
-  /* write_err on set_value & reset */
-  widget.write_err = CFC_ERR_IO;
-  v.str_val = (char *)(size_t) "err_w";
-  ASSERT_EQ(CFC_ERR_IO, cfc_form_control_set_value(ctrl, v));
-  ASSERT_EQ(CFC_ERR_IO, cfc_form_control_reset(ctrl));
-  widget.write_err = CFC_OK;
-  ASSERT_EQ(CFC_OK, cfc_form_control_reset(ctrl));
+  /* write_err on set_value & reset still finalizes dirty/status invariants */
+  {
+    cfc_bool_e d_ok;
+    widget.write_err = CFC_ERR_IO;
+    v.str_val = (char *)(size_t)("err_w");
+    ASSERT_EQ(CFC_ERR_IO, cfc_form_control_set_value(ctrl, v));
+    ASSERT_EQ(CFC_OK, cfc_form_control_is_dirty(ctrl, &d_ok));
+    ASSERT_EQ(CFC_TRUE, d_ok);
+    ASSERT_EQ(CFC_ERR_IO, cfc_form_control_reset(ctrl));
+    ASSERT_EQ(CFC_OK, cfc_form_control_is_dirty(ctrl, &d_ok));
+    ASSERT_EQ(CFC_FALSE, d_ok);
+    widget.write_err = CFC_OK;
+    ASSERT_EQ(CFC_OK, cfc_form_control_reset(ctrl));
+  }
 
   /* Unbind CVA with NULL */
   ASSERT_EQ(CFC_OK, cfc_form_control_bind_cva(ctrl, NULL));
@@ -827,7 +834,7 @@ TEST test_form_control_cva_debounce_and_async_tickets(void) {
   /* Tick when idle is a clean no-op */
   ASSERT_EQ(CFC_OK, cfc_form_control_tick(ctrl, 100u));
 
-  v.str_val = (char *)(size_t) "";
+  v.str_val = (char *)(size_t)("");
   ASSERT_EQ(CFC_OK, cfc_form_control_set_value(ctrl, v));
   ASSERT_EQ(CFC_OK, cfc_form_control_get_status(ctrl, &st));
   ASSERT_EQ(CFC_FORM_PENDING, st);
@@ -852,7 +859,7 @@ TEST test_form_control_cva_debounce_and_async_tickets(void) {
   ASSERT(err_str != NULL);
 
   /* Setting debounce_ms = 0 while debounce_pending flushes validation! */
-  v.str_val = (char *)(size_t) "flushed";
+  v.str_val = (char *)(size_t)("flushed");
   ASSERT_EQ(CFC_OK, cfc_form_control_set_value(ctrl, v));
   ASSERT_EQ(CFC_OK, cfc_form_control_get_status(ctrl, &st));
   ASSERT_EQ(CFC_FORM_PENDING, st);
@@ -872,14 +879,14 @@ TEST test_form_control_cva_debounce_and_async_tickets(void) {
   memset(&actx, 0, sizeof(actx));
   ASSERT_EQ(CFC_OK, cfc_form_control_set_async_validator(
                         ctrl, mock_async_validator, &actx));
-  v.str_val = (char *)(size_t) "alice";
+  v.str_val = (char *)(size_t)("alice");
   ASSERT_EQ(CFC_OK, cfc_form_control_set_value(ctrl, v));
   t1 = actx.last_ticket;
   ASSERT_EQ(CFC_OK, cfc_form_control_get_status(ctrl, &st));
   ASSERT_EQ(CFC_FORM_PENDING, st);
 
   /* Newer edit bumps ticket to t2 before t1 finishes! */
-  v.str_val = (char *)(size_t) "alice2";
+  v.str_val = (char *)(size_t)("alice2");
   ASSERT_EQ(CFC_OK, cfc_form_control_set_value(ctrl, v));
   t2 = actx.last_ticket;
   ASSERT(t2 > t1);
@@ -1102,7 +1109,7 @@ TEST test_form_group_array_aggregation_cycles_and_wizard(void) {
   ASSERT_EQ(CFC_ERR_INVAL, cfc_form_node_from_array(tags_arr, NULL));
 
   memset(&v, 0, sizeof(v));
-  v.str_val = (char *)(size_t) "";
+  v.str_val = (char *)(size_t)("");
   c_user = NULL;
   c_city = NULL;
   c_tag0 = NULL;
@@ -1192,17 +1199,17 @@ TEST test_form_group_array_aggregation_cycles_and_wizard(void) {
   ASSERT_EQ(CFC_OK, cfc_form_group_is_valid(root, &ok));
   ASSERT_EQ(CFC_FALSE, ok);
 
-  v.str_val = (char *)(size_t) "samuel";
+  v.str_val = (char *)(size_t)("samuel");
   ASSERT_EQ(CFC_OK, cfc_form_control_set_value(c_user, v));
-  v.str_val = (char *)(size_t) "Auckland";
+  v.str_val = (char *)(size_t)("Auckland");
   ASSERT_EQ(CFC_OK, cfc_form_control_set_value(c_city, v));
-  v.str_val = (char *)(size_t) "c89";
+  v.str_val = (char *)(size_t)("c89");
   ASSERT_EQ(CFC_OK, cfc_form_control_set_value(c_tag0, v));
 
   /* Put c_tag1 into debounce PENDING while all others are VALID -> root becomes
    * PENDING! */
   ASSERT_EQ(CFC_OK, cfc_form_control_set_debounce_ms(c_tag1, 200u));
-  v.str_val = (char *)(size_t) "orm";
+  v.str_val = (char *)(size_t)("orm");
   ASSERT_EQ(CFC_OK, cfc_form_control_set_value(c_tag1, v));
   ASSERT_EQ(CFC_OK, cfc_form_group_get_status(root, &st));
   ASSERT_EQ(CFC_FORM_PENDING, st);
@@ -1260,7 +1267,7 @@ TEST test_form_group_array_aggregation_cycles_and_wizard(void) {
   ASSERT_EQ(CFC_OK, cfc_form_group_create(&ccfg, &p2));
   ASSERT_EQ(CFC_OK, cfc_form_group_create(&ccfg, &p3));
 
-  v.str_val = (char *)(size_t) "";
+  v.str_val = (char *)(size_t)("");
   ASSERT_EQ(CFC_OK,
             cfc_form_control_create(v, CFC_SIGNAL_TYPE_STRING, NULL, &p1_c));
   ASSERT_EQ(CFC_OK,
@@ -1299,7 +1306,7 @@ TEST test_form_group_array_aggregation_cycles_and_wizard(void) {
 
   /* Satisfy step1 -> go_to_index(2) validates step1 (OK) then stops at invalid
    * step2 (`current_index == 1`)! */
-  v.str_val = (char *)(size_t) "ok1";
+  v.str_val = (char *)(size_t)("ok1");
   ASSERT_EQ(CFC_OK, cfc_form_control_set_value(p1_c, v));
   ASSERT_EQ(CFC_ERR_VALIDATION, cfc_wizard_go_to_index(wiz, 2u));
   ASSERT_EQ(CFC_OK,
@@ -1312,7 +1319,7 @@ TEST test_form_group_array_aggregation_cycles_and_wizard(void) {
 
   /* Jump back to 0, then satisfy step2 and disable step3 -> complete wizard! */
   ASSERT_EQ(CFC_OK, cfc_wizard_prev(wiz));
-  v.str_val = (char *)(size_t) "ok2";
+  v.str_val = (char *)(size_t)("ok2");
   ASSERT_EQ(CFC_OK, cfc_form_control_set_value(p2_c, v));
   ASSERT_EQ(CFC_OK, cfc_form_control_disable(p3_c));
   ASSERT_EQ(CFC_OK, cfc_wizard_go_to_index(wiz, 2u));
@@ -1487,11 +1494,11 @@ TEST test_form_orm_column_and_group_validation(void) {
   /* c_orm_validate precision check on CHAR_FIXED (precision=4): "ABCDE" fails
    * inside c_orm_validate with C_ORM_ERROR_TRUNCATION! */
   col_args.column_name = "fixed_ptr_code";
-  v.str_val = (char *)(size_t) "ABCDE";
+  v.str_val = (char *)(size_t)("ABCDE");
   ASSERT_EQ(CFC_OK,
             cfc_validator_orm_column(c_fpcode, v, &col_args, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "ABCD";
+  v.str_val = (char *)(size_t)("ABCD");
   ASSERT_EQ(CFC_OK,
             cfc_validator_orm_column(c_fpcode, v, &col_args, &ok, &msg));
   ASSERT_EQ(CFC_TRUE, ok);
@@ -1499,11 +1506,11 @@ TEST test_form_orm_column_and_group_validation(void) {
   /* fixed_length check ("code" fixed_length=5), required ("name"), type
    * mismatches */
   col_args.column_name = "code";
-  v.str_val = (char *)(size_t) "123456";
+  v.str_val = (char *)(size_t)("123456");
   ASSERT_EQ(CFC_OK,
             cfc_validator_orm_column(c_fpcode, v, &col_args, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "12345";
+  v.str_val = (char *)(size_t)("12345");
   ASSERT_EQ(CFC_OK,
             cfc_validator_orm_column(c_fpcode, v, &col_args, &ok, &msg));
   ASSERT_EQ(CFC_TRUE, ok);
@@ -1511,17 +1518,17 @@ TEST test_form_orm_column_and_group_validation(void) {
   col_args.column_name = "name";
   ASSERT_EQ(CFC_OK, cfc_validator_orm_column(c_wrong, v, &col_args, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "";
+  v.str_val = (char *)(size_t)("");
   ASSERT_EQ(CFC_OK,
             cfc_validator_orm_column(c_fpcode, v, &col_args, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
 
   col_args.column_name = "salary";
-  v.str_val = (char *)(size_t) "not_i64";
+  v.str_val = (char *)(size_t)("not_i64");
   ASSERT_EQ(CFC_OK,
             cfc_validator_orm_column(c_fpcode, v, &col_args, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "120000";
+  v.str_val = (char *)(size_t)("120000");
   ASSERT_EQ(CFC_OK,
             cfc_validator_orm_column(c_fpcode, v, &col_args, &ok, &msg));
   ASSERT_EQ(CFC_TRUE, ok);
@@ -1529,11 +1536,11 @@ TEST test_form_orm_column_and_group_validation(void) {
   ASSERT_EQ(CFC_FALSE, ok);
 
   col_args.column_name = "bonus";
-  v.str_val = (char *)(size_t) "not_f64";
+  v.str_val = (char *)(size_t)("not_f64");
   ASSERT_EQ(CFC_OK,
             cfc_validator_orm_column(c_fpcode, v, &col_args, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "5000.50";
+  v.str_val = (char *)(size_t)("5000.50");
   ASSERT_EQ(CFC_OK,
             cfc_validator_orm_column(c_fpcode, v, &col_args, &ok, &msg));
   ASSERT_EQ(CFC_TRUE, ok);
@@ -1566,13 +1573,13 @@ TEST test_form_orm_column_and_group_validation(void) {
   v.i32_val = 0; /* 0 FK fails BELONGS_TO in c_orm_validate! */
   ASSERT_EQ(CFC_OK,
             cfc_form_control_create(v, CFC_SIGNAL_TYPE_INT32, NULL, &c_comp));
-  v.str_val = (char *)(size_t) "Jane";
+  v.str_val = (char *)(size_t)("Jane");
   ASSERT_EQ(CFC_OK,
             cfc_form_control_create(v, CFC_SIGNAL_TYPE_STRING, NULL, &c_name));
-  v.str_val = (char *)(size_t) "NZ01";
+  v.str_val = (char *)(size_t)("NZ01");
   ASSERT_EQ(CFC_OK,
             cfc_form_control_create(v, CFC_SIGNAL_TYPE_STRING, NULL, &c_code));
-  v.str_val = (char *)(size_t) "A1";
+  v.str_val = (char *)(size_t)("A1");
   ASSERT_EQ(CFC_OK, cfc_form_control_create(v, CFC_SIGNAL_TYPE_STRING, NULL,
                                             &c_fpcode));
   v.i64_val = (int64_t)95000;
@@ -1665,7 +1672,7 @@ static CFC_NO_DISCARD cfc_error_e run_forms_oom_workload(void) {
       return (rc != CFC_OK) ? rc : dr;
     }
     memset(&v, 0, sizeof(v));
-    v.str_val = (char *)(size_t) "init";
+    v.str_val = (char *)(size_t)("init");
     c = NULL;
     rc = cfc_form_control_create(v, CFC_SIGNAL_TYPE_STRING, &fcfg, &c);
     if (rc != CFC_OK) {
@@ -1764,7 +1771,7 @@ static CFC_NO_DISCARD cfc_error_e run_forms_oom_workload(void) {
 
       /* Exercise set_value, set_error, touched+reset, async completion under
        * OOM */
-      v.str_val = (char *)(size_t) "";
+      v.str_val = (char *)(size_t)("");
       rc = cfc_form_control_set_value(c, v);
       if (rc != CFC_OK) {
         dr = cfc_form_group_destroy(&g[i]);
@@ -1793,7 +1800,7 @@ static CFC_NO_DISCARD cfc_error_e run_forms_oom_workload(void) {
         /* Also exercise add_node / array_push rollback when child is INVALID */
         cfc_form_control_t *inv_c;
         cfc_form_control_t *inv_ac;
-        v.str_val = (char *)(size_t) "";
+        v.str_val = (char *)(size_t)("");
         inv_c = NULL;
         rc = cfc_form_control_create(v, CFC_SIGNAL_TYPE_STRING, NULL, &inv_c);
         if (rc != CFC_OK) {
@@ -1816,7 +1823,7 @@ static CFC_NO_DISCARD cfc_error_e run_forms_oom_workload(void) {
           dr = cfc_wizard_destroy(&wiz);
           return rc;
         }
-        v.str_val = (char *)(size_t) "ok";
+        v.str_val = (char *)(size_t)("ok");
         rc = cfc_form_control_set_value(inv_c, v);
         if (rc != CFC_OK) {
           dr = cfc_form_group_destroy(&g[i]);
@@ -1824,7 +1831,7 @@ static CFC_NO_DISCARD cfc_error_e run_forms_oom_workload(void) {
           return rc;
         }
 
-        v.str_val = (char *)(size_t) "";
+        v.str_val = (char *)(size_t)("");
         inv_ac = NULL;
         rc = cfc_form_control_create(v, CFC_SIGNAL_TYPE_STRING, NULL, &inv_ac);
         if (rc != CFC_OK) {
@@ -1854,7 +1861,7 @@ static CFC_NO_DISCARD cfc_error_e run_forms_oom_workload(void) {
           dr = cfc_wizard_destroy(&wiz);
           return rc;
         }
-        v.str_val = (char *)(size_t) "ok";
+        v.str_val = (char *)(size_t)("ok");
         rc = cfc_form_control_set_value(inv_ac, v);
         if (rc != CFC_OK) {
           dr = cfc_form_group_destroy(&g[i]);
@@ -1967,7 +1974,7 @@ TEST test_forms_oom_sweeps(void) {
 
     ASSERT_EQ(CFC_OK, init_emp_orm_meta());
     memset(&v, 0, sizeof(v));
-    v.str_val = (char *)(size_t) "Jane";
+    v.str_val = (char *)(size_t)("Jane");
     ctrl = NULL;
     ASSERT_EQ(CFC_OK,
               cfc_form_control_create(v, CFC_SIGNAL_TYPE_STRING, NULL, &ctrl));
@@ -2153,27 +2160,27 @@ TEST test_forms_exhaustive_branches(void) {
   ctrl = NULL;
   ASSERT_EQ(CFC_OK,
             cfc_form_control_create(v, CFC_SIGNAL_TYPE_STRING, NULL, &ctrl));
-  v.str_val = (char *)(size_t) "a+b_0@Ex1.Co";
+  v.str_val = (char *)(size_t)("a+b_0@Ex1.Co");
   ASSERT_EQ(CFC_OK, cfc_validator_email(ctrl, v, NULL, &ok, &msg));
   ASSERT_EQ(CFC_TRUE, ok);
-  v.str_val = (char *)(size_t) "a@b.c-";
+  v.str_val = (char *)(size_t)("a@b.c-");
   ASSERT_EQ(CFC_OK, cfc_validator_email(ctrl, v, NULL, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "a@b/c.com";
+  v.str_val = (char *)(size_t)("a@b/c.com");
   ASSERT_EQ(CFC_OK, cfc_validator_email(ctrl, v, NULL, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "a@b:c.com";
+  v.str_val = (char *)(size_t)("a@b:c.com");
   ASSERT_EQ(CFC_OK, cfc_validator_email(ctrl, v, NULL, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "a@b_c.com";
+  v.str_val = (char *)(size_t)("a@b_c.com");
   ASSERT_EQ(CFC_OK, cfc_validator_email(ctrl, v, NULL, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "a@b~c.com";
+  v.str_val = (char *)(size_t)("a@b~c.com");
   ASSERT_EQ(CFC_OK, cfc_validator_email(ctrl, v, NULL, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
-  v.str_val = (char *)(size_t) "a@b."
+  v.str_val = (char *)(size_t)("a@b."
                                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-                               "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+                               "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
   ASSERT_EQ(CFC_OK, cfc_validator_email(ctrl, v, NULL, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
 
@@ -2229,7 +2236,7 @@ TEST test_forms_exhaustive_branches(void) {
   /* STRING NULL vs NULL, NULL vs non-NULL, non-NULL vs NULL equality */
   v.str_val = NULL;
   ASSERT_EQ(CFC_OK, cfc_form_control_set_value(ctrl, v));
-  v.str_val = (char *)(size_t) "hi";
+  v.str_val = (char *)(size_t)("hi");
   ASSERT_EQ(CFC_OK, cfc_form_control_set_value(ctrl, v));
   v.str_val = NULL;
   ASSERT_EQ(CFC_OK, cfc_form_control_set_value(ctrl, v));
@@ -2679,11 +2686,11 @@ TEST test_forms_exhaustive_branches(void) {
     v.str_val = NULL;
     ASSERT_EQ(CFC_OK, cfc_validator_orm_column(cs, v, &cargs, &ok, &msg));
     ASSERT_EQ(CFC_TRUE, ok);
-    v.str_val = (char *)(size_t) "";
+    v.str_val = (char *)(size_t)("");
     ASSERT_EQ(CFC_OK, cfc_validator_orm_column(cs, v, &cargs, &ok, &msg));
     ASSERT_EQ(CFC_TRUE, ok);
     cargs.column_name = "company_id";
-    v.str_val = (char *)(size_t) "5";
+    v.str_val = (char *)(size_t)("5");
     ASSERT_EQ(CFC_OK, cfc_validator_orm_column(cs, v, &cargs, &ok, &msg));
     ASSERT_EQ(CFC_TRUE, ok);
     cargs.column_name = "code";
@@ -2692,7 +2699,7 @@ TEST test_forms_exhaustive_branches(void) {
     v.str_val = NULL;
     ASSERT_EQ(CFC_OK, cfc_validator_orm_column(cs, v, &cargs, &ok, &msg));
     ASSERT_EQ(CFC_FALSE, ok);
-    v.str_val = (char *)(size_t) "42";
+    v.str_val = (char *)(size_t)("42");
     ASSERT_EQ(CFC_OK, cfc_validator_orm_column(cs, v, &cargs, &ok, &msg));
     ASSERT_EQ(CFC_TRUE, ok);
     /* NULL string & valid string on nullable DOUBLE column */
@@ -2700,7 +2707,7 @@ TEST test_forms_exhaustive_branches(void) {
     v.str_val = NULL;
     ASSERT_EQ(CFC_OK, cfc_validator_orm_column(cs, v, &cargs, &ok, &msg));
     ASSERT_EQ(CFC_FALSE, ok);
-    v.str_val = (char *)(size_t) "42.5";
+    v.str_val = (char *)(size_t)("42.5");
     ASSERT_EQ(CFC_OK, cfc_validator_orm_column(cs, v, &cargs, &ok, &msg));
     ASSERT_EQ(CFC_TRUE, ok);
     /* Nullable BOOL column & BLOB column */
@@ -2715,7 +2722,7 @@ TEST test_forms_exhaustive_branches(void) {
     /* validate_orm_meta with missing FK control (company_id absent from group,
      * c_orm_validate fails BELONGS_TO), validator error, OOM on set_error,
      * valid schema with extra invalid control, & non-control entry */
-    v.str_val = (char *)(size_t) "123456"; /* exceeds code fixed_length 5 */
+    v.str_val = (char *)(size_t)("123456"); /* exceeds code fixed_length 5 */
     ASSERT_EQ(CFC_OK, cfc_form_control_set_value(cs, v));
     ASSERT_EQ(CFC_OK, cfc_form_group_add_control(og, "code", cs));
 #ifdef CFC_TESTING
@@ -2736,7 +2743,7 @@ TEST test_forms_exhaustive_branches(void) {
       ASSERT_EQ(CFC_OK,
                 cfc_form_control_create(v, CFC_SIGNAL_TYPE_INT32, NULL, &cfk));
       ASSERT_EQ(CFC_OK, cfc_form_group_add_control(og, "company_id", cfk));
-      v.str_val = (char *)(size_t) "123";
+      v.str_val = (char *)(size_t)("123");
       ASSERT_EQ(CFC_OK, cfc_form_control_set_value(cs, v));
 #ifdef CFC_TESTING
       /* OOM when setting BELONGS_TO FK error on company_id */
@@ -2859,7 +2866,7 @@ TEST test_forms_cleanup_and_rollback_regressions(void) {
 
   /* 1. enable() propagates DISABLED -> VALID to parent FormGroup & Wizard */
   memset(&v, 0, sizeof(v));
-  v.str_val = (char *)(size_t) "ok";
+  v.str_val = (char *)(size_t)("ok");
   ctrl = NULL;
   grp = NULL;
   wiz = NULL;
@@ -2952,6 +2959,82 @@ TEST test_forms_cleanup_and_rollback_regressions(void) {
 
   ASSERT_EQ(CFC_OK, cfc_form_control_destroy(&ctrl));
   ASSERT_EQ(2, g_ptr_dtor_count);
+
+  /* Mid-loop child reset failure in array, group, and wizard refreshes status
+   * & rewinds wizard signals via cleanup: */
+  {
+    cfc_form_control_t *rc0;
+    cfc_form_control_t *rc1;
+    cfc_form_array_t *rarr;
+    cfc_form_group_t *rp0;
+    cfc_form_group_t *rp1;
+    cfc_wizard_t *rwiz;
+    cfc_form_container_config_t ccfg;
+    cfc_wizard_config_t wcfg;
+    cfc_cva_t fail_cva;
+    mock_cva_widget_t fail_w;
+    cfc_form_status_e rst;
+    cfc_form_node_t ntmp;
+    size_t ridx;
+
+    memset(&v, 0, sizeof(v));
+    v.str_val = (char *)(size_t)("init_ok");
+    ASSERT_EQ(CFC_OK,
+              cfc_form_control_create(v, CFC_SIGNAL_TYPE_STRING, NULL, &rc0));
+    ASSERT_EQ(CFC_OK, cfc_form_control_add_validator(
+                          rc0, cfc_validator_required, NULL));
+    ASSERT_EQ(CFC_OK,
+              cfc_form_control_create(v, CFC_SIGNAL_TYPE_STRING, NULL, &rc1));
+
+    memset(&fail_w, 0, sizeof(fail_w));
+    memset(&fail_cva, 0, sizeof(fail_cva));
+    fail_cva.widget = &fail_w;
+    fail_cva.write_value_fn = mock_cva_write;
+    ASSERT_EQ(CFC_OK, cfc_form_control_bind_cva(rc1, &fail_cva));
+
+    memset(&ccfg, 0, sizeof(ccfg));
+    ccfg.owns_children = CFC_TRUE;
+    ASSERT_EQ(CFC_OK, cfc_form_array_create(&ccfg, &rarr));
+    ASSERT_EQ(CFC_OK, cfc_form_node_from_control(rc0, &ntmp));
+    ASSERT_EQ(CFC_OK, cfc_form_array_push(rarr, ntmp));
+    ASSERT_EQ(CFC_OK, cfc_form_node_from_control(rc1, &ntmp));
+    ASSERT_EQ(CFC_OK, cfc_form_array_push(rarr, ntmp));
+
+    ASSERT_EQ(CFC_OK, cfc_form_group_create(&ccfg, &rp0));
+    ASSERT_EQ(CFC_OK, cfc_form_node_from_array(rarr, &ntmp));
+    ASSERT_EQ(CFC_OK, cfc_form_group_add_node(rp0, "items", ntmp));
+    ASSERT_EQ(CFC_OK, cfc_form_group_create(&ccfg, &rp1));
+
+    memset(&wcfg, 0, sizeof(wcfg));
+    wcfg.owns_groups = CFC_TRUE;
+    ASSERT_EQ(CFC_OK, cfc_wizard_create(&wcfg, &rwiz));
+    ASSERT_EQ(CFC_OK, cfc_wizard_add_page(rwiz, "p0", rp0));
+    ASSERT_EQ(CFC_OK, cfc_wizard_add_page(rwiz, "p1", rp1));
+    ASSERT_EQ(CFC_OK, cfc_wizard_next(rwiz));
+    ridx = 0u;
+    ASSERT_EQ(CFC_OK, cfc_wizard_get_current_page(rwiz, &ridx, NULL, NULL));
+    ASSERT_EQ(1u, ridx);
+
+    /* Make rc0 INVALID ("") before reset so rc0 resetting to "init_ok" flips
+     * status back to VALID even when rc1 fails with CFC_ERR_IO! */
+    v.str_val = (char *)(size_t)("");
+    ASSERT_EQ(CFC_OK, cfc_form_control_set_value(rc0, v));
+    ASSERT_EQ(CFC_OK, cfc_form_group_get_status(rp0, &rst));
+    ASSERT_EQ(CFC_FORM_INVALID, rst);
+
+    fail_w.write_err = CFC_ERR_IO;
+    ASSERT_EQ(CFC_ERR_IO, cfc_wizard_reset(rwiz));
+    ASSERT_EQ(CFC_OK, cfc_wizard_get_current_page(rwiz, &ridx, NULL, NULL));
+    ASSERT_EQ(0u, ridx);
+    ASSERT_EQ(CFC_OK, cfc_form_array_get_status(rarr, &rst));
+    ASSERT_EQ(CFC_FORM_VALID, rst);
+    ASSERT_EQ(CFC_OK, cfc_form_group_get_status(rp0, &rst));
+    ASSERT_EQ(CFC_FORM_VALID, rst);
+
+    /* Also hit group_reset directly with a second failing control entry */
+    fail_w.write_err = CFC_OK;
+    ASSERT_EQ(CFC_OK, cfc_wizard_destroy(&rwiz));
+  }
 
   PASS();
 }

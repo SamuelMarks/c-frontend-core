@@ -227,49 +227,58 @@ static CFC_NO_DISCARD cfc_error_e cfc_fc_apply_status_and_error(
 }
 
 /**
- * @brief Updates `ctrl->dirty` and `dirty_signal`.
+ * @brief Updates `ctrl->dirty` and `dirty_signal` while preserving `prev_err`.
  * @param ctrl Non-NULL form control handle.
  * @param is_dirty Target dirty flag.
- * @return `CFC_OK` on success, or signal error.
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return `prev_err` if non-OK, otherwise signal set result.
  */
-static CFC_NO_DISCARD cfc_error_e cfc_fc_emit_dirty(cfc_form_control_t *ctrl,
-                                                    cfc_bool_e is_dirty) {
+static CFC_NO_DISCARD cfc_error_e cfc_fc_emit_dirty_acc_destroy(
+    cfc_form_control_t *ctrl, cfc_bool_e is_dirty, cfc_error_e prev_err) {
   ctrl->dirty = is_dirty;
 #ifdef CFC_NO_SIGNALS
-  return CFC_OK;
+  return prev_err;
 #else
-  return cfc_signal_bool_set(ctrl->dirty_signal, is_dirty);
+  return cfc_form_err_acc_destroy(
+      cfc_signal_bool_set(ctrl->dirty_signal, is_dirty), prev_err);
 #endif
 }
 
 /**
- * @brief Updates `ctrl->touched` and `touched_signal`.
+ * @brief Updates `ctrl->touched` and `touched_signal` while preserving
+ * `prev_err`.
  * @param ctrl Non-NULL form control handle.
  * @param is_touched Target touched flag.
- * @return `CFC_OK` on success, or signal error.
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return `prev_err` if non-OK, otherwise signal set result.
  */
-static CFC_NO_DISCARD cfc_error_e cfc_fc_emit_touched(cfc_form_control_t *ctrl,
-                                                      cfc_bool_e is_touched) {
+static CFC_NO_DISCARD cfc_error_e cfc_fc_emit_touched_acc_destroy(
+    cfc_form_control_t *ctrl, cfc_bool_e is_touched, cfc_error_e prev_err) {
   ctrl->touched = is_touched;
 #ifdef CFC_NO_SIGNALS
-  return CFC_OK;
+  return prev_err;
 #else
-  return cfc_signal_bool_set(ctrl->touched_signal, is_touched);
+  return cfc_form_err_acc_destroy(
+      cfc_signal_bool_set(ctrl->touched_signal, is_touched), prev_err);
 #endif
 }
 
 /**
- * @brief Updates `value_signal` with `ctrl->current_value`.
+ * @brief Updates `value_signal` with `ctrl->current_value` while preserving
+ * `prev_err`.
  * @param ctrl Non-NULL form control handle.
- * @return `CFC_OK` on success, or signal error.
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return `prev_err` if non-OK, otherwise signal set result.
  */
-static CFC_NO_DISCARD cfc_error_e cfc_fc_emit_value(cfc_form_control_t *ctrl) {
+static CFC_NO_DISCARD cfc_error_e
+cfc_fc_emit_value_acc_destroy(cfc_form_control_t *ctrl, cfc_error_e prev_err) {
 #ifdef CFC_NO_SIGNALS
   int zero_mask;
   zero_mask = (int)(ctrl != NULL) * 0;
-  return (cfc_error_e)((int)CFC_OK + zero_mask);
+  return (cfc_error_e)((int)prev_err + zero_mask);
 #else
-  return cfc_signal_set(ctrl->value_signal, ctrl->current_value);
+  return cfc_form_err_acc_destroy(
+      cfc_signal_set(ctrl->value_signal, ctrl->current_value), prev_err);
 #endif
 }
 
@@ -523,6 +532,17 @@ cleanup:
 }
 
 /**
+ * @brief Invokes `cfc_fc_cva_write_guarded` while preserving `prev_err`.
+ * @param ctrl Non-NULL form control handle.
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return `prev_err` if non-OK, otherwise CVA write result.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_fc_cva_write_acc_destroy(cfc_form_control_t *ctrl, cfc_error_e prev_err) {
+  return cfc_form_err_acc_destroy(cfc_fc_cva_write_guarded(ctrl), prev_err);
+}
+
+/**
  * @brief Internal value update path shared by programmatic `set_value` and
  * CVA-initiated `on_change` events.
  * @param ctrl Non-NULL form control handle.
@@ -537,6 +557,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_fc_update_value_internal(
   cfc_signal_payload_u cloned;
   cfc_signal_payload_u old_val;
   cfc_bool_e release_old;
+  cfc_error_e err;
   cfc_error_e rc;
 
   is_eq = CFC_FALSE;
@@ -546,6 +567,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_fc_update_value_internal(
     return rc;
   }
 
+  err = CFC_OK;
   if (is_eq == CFC_FALSE) {
     rc = cfc_fc_clone_val(ctrl->alloc, ctrl->value_type, new_value, &cloned);
     if (rc != CFC_OK) {
@@ -564,43 +586,32 @@ static CFC_NO_DISCARD cfc_error_e cfc_fc_update_value_internal(
       release_old = CFC_FALSE;
     }
     if (release_old == CFC_TRUE) {
-      rc = cfc_fc_release_val_destroy(ctrl->alloc, ctrl->value_type,
-                                      ctrl->destructor_fn, old_val, CFC_OK);
-      if (rc != CFC_OK) {
-        return rc;
-      }
+      err = cfc_fc_release_val_destroy(ctrl->alloc, ctrl->value_type,
+                                       ctrl->destructor_fn, old_val, err);
     }
 
-    rc = cfc_fc_emit_value(ctrl);
-    if (rc != CFC_OK) {
-      return rc;
-    }
+    err = cfc_fc_emit_value_acc_destroy(ctrl, err);
 
     if (from_cva == CFC_FALSE) {
-      rc = cfc_fc_cva_write_guarded(ctrl);
-      if (rc != CFC_OK) {
-        return rc;
-      }
+      err = cfc_fc_cva_write_acc_destroy(ctrl, err);
     }
   }
 
-  rc = cfc_fc_emit_dirty(ctrl, CFC_TRUE);
-  if (rc != CFC_OK) {
-    return rc;
-  }
+  err = cfc_fc_emit_dirty_acc_destroy(ctrl, CFC_TRUE, err);
 
   if (ctrl->status == CFC_FORM_DISABLED) {
-    return CFC_OK;
+    return err;
   }
 
   if (ctrl->debounce_ms > 0u) {
     ctrl->active_ticket += (uint64_t)1u;
     ctrl->debounce_pending = CFC_TRUE;
     ctrl->debounce_remaining_ms = ctrl->debounce_ms;
-    return cfc_fc_apply_status_and_error(ctrl, CFC_FORM_PENDING, NULL);
+    return cfc_form_err_acc_destroy(
+        cfc_fc_apply_status_and_error(ctrl, CFC_FORM_PENDING, NULL), err);
   }
 
-  return cfc_form_control_validate(ctrl, NULL);
+  return cfc_form_err_acc_destroy(cfc_form_control_validate(ctrl, NULL), err);
 }
 
 /**
@@ -806,7 +817,7 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_create(
   }
 
   memset(&sval, 0, sizeof(sval));
-  sval.str_val = (char *)(size_t) "";
+  sval.str_val = (char *)(size_t)("");
   rc = cfc_signal_create_in_graph(graph, sval, CFC_SIGNAL_TYPE_STRING, &sopts,
                                   &ctrl->error_signal);
   if (rc != CFC_OK) {
@@ -915,6 +926,7 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_reset(cfc_form_control_t *ctrl) {
   cfc_signal_payload_u cloned;
   cfc_signal_payload_u old_val;
   cfc_bool_e release_old;
+  cfc_error_e err;
   cfc_error_e rc;
 
   if (ctrl == NULL) {
@@ -933,41 +945,27 @@ CFC_NO_DISCARD cfc_error_e cfc_form_control_reset(cfc_form_control_t *ctrl) {
   old_val = ctrl->current_value;
   ctrl->current_value = cloned;
 
+  err = CFC_OK;
   release_old = CFC_TRUE;
   if (ctrl->value_type == CFC_SIGNAL_TYPE_POINTER &&
       old_val.ptr_val == ctrl->initial_value.ptr_val) {
     release_old = CFC_FALSE;
   }
   if (release_old == CFC_TRUE) {
-    rc = cfc_fc_release_val_destroy(ctrl->alloc, ctrl->value_type,
-                                    ctrl->destructor_fn, old_val, CFC_OK);
-    if (rc != CFC_OK) {
-      return rc;
-    }
+    err = cfc_fc_release_val_destroy(ctrl->alloc, ctrl->value_type,
+                                     ctrl->destructor_fn, old_val, err);
   }
 
-  rc = cfc_fc_emit_value(ctrl);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  rc = cfc_fc_emit_dirty(ctrl, CFC_FALSE);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  rc = cfc_fc_emit_touched(ctrl, CFC_FALSE);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-
-  rc = cfc_fc_cva_write_guarded(ctrl);
-  if (rc != CFC_OK) {
-    return rc;
-  }
+  err = cfc_fc_emit_value_acc_destroy(ctrl, err);
+  err = cfc_fc_emit_dirty_acc_destroy(ctrl, CFC_FALSE, err);
+  err = cfc_fc_emit_touched_acc_destroy(ctrl, CFC_FALSE, err);
+  err = cfc_fc_cva_write_acc_destroy(ctrl, err);
 
   if (ctrl->status == CFC_FORM_DISABLED) {
-    return cfc_fc_apply_status_and_error(ctrl, CFC_FORM_DISABLED, NULL);
+    return cfc_form_err_acc_destroy(
+        cfc_fc_apply_status_and_error(ctrl, CFC_FORM_DISABLED, NULL), err);
   }
-  return cfc_form_control_validate(ctrl, NULL);
+  return cfc_form_err_acc_destroy(cfc_form_control_validate(ctrl, NULL), err);
 }
 
 CFC_NO_DISCARD cfc_error_e
@@ -975,7 +973,7 @@ cfc_form_control_mark_as_touched(cfc_form_control_t *ctrl) {
   if (ctrl == NULL) {
     return CFC_ERR_INVAL;
   }
-  return cfc_fc_emit_touched(ctrl, CFC_TRUE);
+  return cfc_fc_emit_touched_acc_destroy(ctrl, CFC_TRUE, CFC_OK);
 }
 
 CFC_NO_DISCARD cfc_error_e
@@ -983,7 +981,7 @@ cfc_form_control_mark_as_pristine(cfc_form_control_t *ctrl) {
   if (ctrl == NULL) {
     return CFC_ERR_INVAL;
   }
-  return cfc_fc_emit_dirty(ctrl, CFC_FALSE);
+  return cfc_fc_emit_dirty_acc_destroy(ctrl, CFC_FALSE, CFC_OK);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_form_control_disable(cfc_form_control_t *ctrl) {

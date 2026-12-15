@@ -446,6 +446,37 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_mig_dir_cleanup_destroy(
 }
 
 /**
+ * @brief Executes `c_orm_migrate_all`, requesting destructive reset when
+ * `fallback_to_destructive_migration == CFC_TRUE` and percolating the mapped
+ * error otherwise.
+ * @param db Non-NULL Room database handle.
+ * @param config Non-NULL Room configuration.
+ * @param migs Non-NULL migration array.
+ * @param mig_count Number of entries in `migs` (`>= 1`).
+ * @param out_needs_destructive Non-NULL output set to `CFC_TRUE` if migration
+ * failed and destructive fallback is enabled.
+ * @return `CFC_OK` on migration success or destructive-fallback handoff, or
+ * mapped `c-orm` error.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_room_try_migrate_all(cfc_room_db_t *db, const cfc_room_config_t *config,
+                         const c_orm_migration_t *migs, size_t mig_count,
+                         cfc_bool_e *out_needs_destructive) {
+  c_orm_error_t orm_rc;
+  cfc_error_e tmp;
+
+  orm_rc = c_orm_migrate_all(db->orm_db, migs, mig_count, NULL);
+  if (orm_rc != C_ORM_OK) {
+    if (config->fallback_to_destructive_migration == CFC_TRUE) {
+      *out_needs_destructive = CFC_TRUE;
+      return CFC_OK;
+    }
+    return cfc_room_orm_err_ex(orm_rc, &tmp);
+  }
+  return CFC_OK;
+}
+
+/**
  * @brief Runs configured PRAGMAs, registers tables, applies c-orm migrations
  * or destructive fallback, and updates _cfc_room_master.
  * @param db Non-NULL Room database handle.
@@ -529,17 +560,13 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_configure_and_migrate(
     if (rc != CFC_OK) {
       goto cleanup;
     }
-    rc = cfc_room_orm_acc_destroy(
-        c_orm_migrate_all(db->orm_db, migs, mig_count, NULL), CFC_OK);
+    rc = cfc_room_try_migrate_all(db, config, migs, mig_count,
+                                  &needs_destructive);
     if (rc != CFC_OK) {
-      if (config->fallback_to_destructive_migration == CFC_TRUE) {
-        needs_destructive = CFC_TRUE;
-        rc = CFC_OK;
-      } else {
-        goto cleanup;
-      }
-    } else if (config->schema_version > 0u && db_version > 0u &&
-               db_version < config->schema_version) {
+      goto cleanup;
+    }
+    if (needs_destructive == CFC_FALSE && config->schema_version > 0u &&
+        db_version > 0u && db_version < config->schema_version) {
       max_mig_ver = 0u;
       for (i = 0u; i < mig_count; ++i) {
         parsed_ver = cfc_room_calc_migration_version_num(migs[i].version);
@@ -783,7 +810,6 @@ CFC_NO_DISCARD cfc_error_e cfc_room_db_close(cfc_room_db_t **db) {
   if (inst == NULL) {
     return CFC_OK;
   }
-  *db = NULL;
 
   if (inst->alloc != NULL) {
     alloc_copy = inst->custom_alloc;
@@ -810,7 +836,11 @@ CFC_NO_DISCARD cfc_error_e cfc_room_db_close(cfc_room_db_t **db) {
 
   rc = cfc_mutex_destroy(&inst->mutex);
   err = cfc_room_err_acc_destroy(rc, err);
+  if (inst->mutex != NULL) {
+    return err;
+  }
 
+  *db = NULL;
   self_raw = (void *)inst;
   return cfc_room_free_acc_destroy(alloc, &self_raw, err);
 }
@@ -924,6 +954,8 @@ cleanup:
 CFC_NO_DISCARD cfc_error_e cfc_room_db_commit_transaction(cfc_room_db_t *db) {
   cfc_error_e rc;
   size_t prev_depth;
+  void *dirty_copy;
+  size_t dirty_words;
 
   if (db == NULL) {
     return CFC_ERR_INVAL;
@@ -932,6 +964,8 @@ CFC_NO_DISCARD cfc_error_e cfc_room_db_commit_transaction(cfc_room_db_t *db) {
   if (rc != CFC_OK) {
     return rc;
   }
+  dirty_copy = NULL;
+  dirty_words = 0u;
   if (db->tx_depth == 0u) {
     rc = CFC_ERR_EMPTY_STACK;
     goto cleanup;
@@ -948,15 +982,13 @@ CFC_NO_DISCARD cfc_error_e cfc_room_db_commit_transaction(cfc_room_db_t *db) {
     rc = cfc_room_invalidation_tx_merge_locked_destroy(db, prev_depth);
     goto cleanup;
   }
-  rc = cfc_mutex_unlock(db->mutex);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-
-  return cfc_room_invalidation_tx_commit(db);
+  rc = cfc_room_invalidation_tx_take_locked_destroy(db, &dirty_copy,
+                                                    &dirty_words);
 
 cleanup:
-  return cfc_room_mutex_unlock_destroy(db->mutex, rc);
+  rc = cfc_room_mutex_unlock_destroy(db->mutex, rc);
+  return cfc_room_invalidation_tx_flush_taken_destroy(db, &dirty_copy,
+                                                      dirty_words, rc);
 }
 
 /**

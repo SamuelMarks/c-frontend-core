@@ -12,6 +12,10 @@
 #include "cfc/router.h"
 /* clang-format on */
 
+#ifdef __cplusplus
+extern "C" {
+#endif /* __cplusplus */
+
 /**
  * @brief Key/value string pair used for route parameters and query parameters.
  */
@@ -226,5 +230,9 @@ CFC_NO_DISCARD cfc_error_e cfc_router_navigate_internal(
  */
 CFC_NO_DISCARD cfc_error_e cfc_router_emit_bridge_acc_destroy(
     cfc_router_t *router, const char *full_uri, int op, cfc_error_e prev_err);
+
+#ifdef __cplusplus
+}
+#endif /* __cplusplus */
 
 #endif /* CFC_ROUTER_INTERNAL_H */

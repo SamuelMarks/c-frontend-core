@@ -35,11 +35,11 @@ repos:
         args: ['--build-dir', 'build', '--no-default-exceptions']
       - id: check-error-percolation-clang
         name: Check strict error percolation (libclang)
-        entry: python3 -c "import os, sys, urllib.request; sys.argv[0]='check_error_percolation_clang.py'; p='../c-ci/precommit_hooks/check_error_percolation_clang.py'; exec(open(p, encoding='utf-8').read() if os.path.isfile(p) else urllib.request.urlopen('https://raw.githubusercontent.com/SamuelMarks/c-ci/master/precommit_hooks/check_error_percolation_clang.py').read().decode('utf-8'), dict(__name__='__main__', __file__=os.path.abspath(p) if os.path.isfile(p) else sys.argv[0]))"
+        entry: python3 -c "import json, os, shlex, subprocess, sys, urllib.request; files=[f for f in sys.argv[1:] if not f.startswith('-')] or ['src']; ca=['-Iinclude']; res=subprocess.run(['clang', '-print-resource-dir'], text=True, capture_output=True); ca.extend(['-resource-dir', res.stdout.strip()] if res.returncode==0 and res.stdout.strip() else []); db=json.load(open('build/compile_commands.json')) if os.path.isfile('build/compile_commands.json') else []; seen=set(); [([seen.add((toks[i], toks[i+1])), ca.extend([toks[i], toks[i+1]])] if toks[i] in ('-I', '-isystem', '-isysroot', '-D') and i+1<len(toks) and (toks[i], toks[i+1]) not in seen else ([seen.add(toks[i]), ca.append(toks[i])] if toks[i].startswith(('-I', '-isystem', '-D')) and (i==0 or toks[i-1] not in ('-I', '-isystem', '-isysroot', '-D')) and toks[i] not in seen else None)) for e in db if '/src/' in e.get('file', '') for toks in [shlex.split(e['command']) if 'command' in e else e.get('arguments', [])] for i in range(len(toks))]; sys.argv=['check_error_percolation_clang.py', *files, '--compile-args', *ca]; p='../c-ci/precommit_hooks/check_error_percolation_clang.py'; exec(open(p, encoding='utf-8').read() if os.path.isfile(p) else urllib.request.urlopen('https://raw.githubusercontent.com/SamuelMarks/c-ci/master/precommit_hooks/check_error_percolation_clang.py').read().decode('utf-8'), dict(__name__='__main__', __file__=os.path.abspath(p) if os.path.isfile(p) else sys.argv[0]))"
         language: python
         additional_dependencies: [libclang]
         types_or: [c]
-        args: ['--compile-args', '-Iinclude']
+        files: ^src/.*\.c$
       - id: build-clang
         name: Build (Clang)
         entry: python3 -c "import os, urllib.request; p='../c-ci/precommit_matrix.py'; exec(open(p, encoding='utf-8').read() if os.path.isfile(p) else urllib.request.urlopen('https://raw.githubusercontent.com/SamuelMarks/c-ci/master/precommit_matrix.py').read().decode('utf-8'), dict(__name__='__main__', __file__=os.path.abspath(p) if os.path.isfile(p) else 'precommit_matrix.py'))" build clang

@@ -425,7 +425,7 @@ TEST test_preferences_backends_persistence_and_reactive_signals(void) {
     /* Observe existing string key + duplicate observe returns same signal +
      * mismatched type returns CFC_ERR_CONFLICT */
     memset(&def, 0, sizeof(def));
-    def.str_val = (char *)(size_t) "fallback_str";
+    def.str_val = (char *)(size_t)("fallback_str");
     s_str = NULL;
     ASSERT_EQ(CFC_OK, cfc_preferences_observe_key(
                           prefs, "k_str", def, CFC_SIGNAL_TYPE_STRING, &s_str));
@@ -1242,11 +1242,30 @@ TEST test_preferences_crypto_tamper_corrupt_io_and_guards(void) {
   ASSERT_EQ(CFC_OK, cfc_preferences_set_string(prefs, "a", "1"));
   ASSERT_EQ(CFC_OK, cfc_preferences_set_binary(prefs, "b", scrub_buf, 4u));
   ASSERT_EQ(CFC_OK, cfc_preferences_set_string(prefs, "c", "3"));
-  fctx.free_err = CFC_ERR_IO;
-  ASSERT_EQ(CFC_ERR_IO, cfc_preferences_set_string(prefs, "a", "2"));
-  ASSERT_EQ(CFC_ERR_IO, cfc_preferences_set_int32(prefs, "b", 7));
-  ASSERT_EQ(CFC_ERR_IO, cfc_preferences_set_binary(prefs, "c", scrub_buf, 2u));
-  fctx.free_err = CFC_OK;
+  {
+#ifndef CFC_NO_SIGNALS
+    cfc_signal_t *obs_a;
+    cfc_signal_payload_u def_a;
+    const char *obs_str;
+
+    memset(&def_a, 0, sizeof(def_a));
+    def_a.str_val = (char *)(size_t)("def");
+    obs_a = NULL;
+    ASSERT_EQ(CFC_OK, cfc_preferences_observe_key(
+                          prefs, "a", def_a, CFC_SIGNAL_TYPE_STRING, &obs_a));
+#endif
+    fctx.free_err = CFC_ERR_IO;
+    ASSERT_EQ(CFC_ERR_IO, cfc_preferences_set_string(prefs, "a", "2"));
+#ifndef CFC_NO_SIGNALS
+    obs_str = NULL;
+    ASSERT_EQ(CFC_OK, cfc_signal_string_get(obs_a, &obs_str));
+    ASSERT_STR_EQ("2", obs_str);
+#endif
+    ASSERT_EQ(CFC_ERR_IO, cfc_preferences_set_int32(prefs, "b", 7));
+    ASSERT_EQ(CFC_ERR_IO,
+              cfc_preferences_set_binary(prefs, "c", scrub_buf, 2u));
+    fctx.free_err = CFC_OK;
+  }
   /* Verify swap-before-free kept entry "a" valid ("2") despite free_fn error */
   out_s = NULL;
   ASSERT_EQ(CFC_OK, cfc_preferences_get_string(prefs, "a", &out_s));
@@ -1637,7 +1656,7 @@ run_prefs_oom_workload(const char *json_path) {
 #ifndef CFC_NO_SIGNALS
     if (k < 5) {
       memset(&def, 0, sizeof(def));
-      def.str_val = (char *)(size_t) "def";
+      def.str_val = (char *)(size_t)("def");
       sig = NULL;
       rc = cfc_preferences_observe_key(p, knm, def, CFC_SIGNAL_TYPE_STRING,
                                        &sig);

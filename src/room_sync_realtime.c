@@ -76,25 +76,23 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_rt_peek_destroy(
 }
 
 /**
- * @brief Frees hydrated entity columns/relations and frees `*box_ptr` via
- * `alloc` while preserving `prev_err`.
- * @param meta Non-NULL entity table metadata.
- * @param alloc Optional custom allocator.
+ * @brief Frees hydrated entity columns/relations/reflected fields and frees
+ * `*box_ptr` via `sync->alloc` while preserving `prev_err`.
+ * @param sync Non-NULL sync engine handle.
  * @param box_ptr Non-NULL address of entity buffer pointer.
  * @param prev_err Previously accumulated error code.
  * @return Earliest error encountered, or `CFC_OK`.
  */
 static CFC_NO_DISCARD cfc_error_e cfc_room_rt_entity_destroy(
-    const c_orm_table_meta_t *meta, const cfc_allocator_t *alloc,
-    void **box_ptr, cfc_error_e prev_err) {
+    const cfc_room_sync_t *sync, void **box_ptr, cfc_error_e prev_err) {
   void *box;
 
   box = *box_ptr;
   *box_ptr = NULL;
   return cfc_room_free_acc_destroy(
-      alloc, &box,
-      cfc_room_err_acc_destroy(cfc_room_entity_free_fields(meta, box),
-                               prev_err));
+      sync->alloc, &box,
+      cfc_room_codec_entity_fields_destroy(
+          sync->dao->meta, sync->json_codec.reflect_type, box, prev_err));
 }
 
 /**
@@ -151,6 +149,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_rt_handle_upsert(
   const char *etag_str;
   char *sub_json;
   void *entity_box;
+  cfc_error_e cleanup_rc;
   cfc_error_e rc;
 
   if (entity_val == NULL || entity_val->type != JSONObject) {
@@ -168,6 +167,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_rt_handle_upsert(
 
   sub_json = NULL;
   entity_box = NULL;
+  cleanup_rc = CFC_OK;
   rc = cfc_room_rt_serialize_val(entity_val, &sub_json);
   if (rc != CFC_OK) {
     return rc;
@@ -184,15 +184,15 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_rt_handle_upsert(
   if (rc != CFC_OK) {
     goto cleanup;
   }
-  rc = cfc_room_rt_str_destroy(&sub_json, CFC_OK);
+  cleanup_rc = cfc_room_rt_str_destroy(&sub_json, cleanup_rc);
   rc = cfc_room_sync_apply_remote_entity(sync, entity_box, etag_str);
   if (rc != CFC_OK) {
     goto cleanup;
   }
 
 cleanup:
-  rc =
-      cfc_room_rt_entity_destroy(sync->dao->meta, sync->alloc, &entity_box, rc);
+  rc = cfc_room_err_acc_destroy(rc, cleanup_rc);
+  rc = cfc_room_rt_entity_destroy(sync, &entity_box, rc);
   return cfc_room_rt_str_destroy(&sub_json, rc);
 }
 

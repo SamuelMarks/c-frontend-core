@@ -386,6 +386,8 @@ typedef struct room_ui_ctx {
   int dispatch_calls;
   /** @brief When non-zero, fail dispatch before running task. */
   int fail_dispatch;
+  /** @brief When non-zero, reset mock mutex fault prior to running task. */
+  int reset_mock_mutex;
 } room_ui_ctx_t;
 
 /**
@@ -400,6 +402,13 @@ room_test_dispatch_fn(cfc_dispatch_task_fn task, void *task_arg, void *ui_ctx) {
   room_ui_ctx_t *st;
   st = (room_ui_ctx_t *)ui_ctx;
   st->dispatch_calls += 1;
+  if (st->reset_mock_mutex != 0) {
+    cfc_error_e mrc;
+    mrc = cfc_mock_mutex_fail_reset();
+    if (mrc != CFC_OK) {
+      return mrc;
+    }
+  }
   if (st->fail_dispatch != 0) {
     return CFC_ERR_SYNC;
   }
@@ -2014,9 +2023,46 @@ TEST test_room_mutex_and_oom_faults(void) {
   ASSERT_EQ(CFC_ERR_SYNC, cfc_room_dao_destroy(&dao));
   ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_reset());
 
+  /* Post-commit mutex_unlock failure still flushes committed tx invalidation */
+  {
+    cfc_room_db_t *db_disp;
+    cfc_room_config_t dcfg;
+    room_ui_ctx_t uctx;
+    room_obs_log_t olog;
+
+    memset(&uctx, 0, sizeof(uctx));
+    uctx.reset_mock_mutex = 1;
+    memset(&dcfg, 0, sizeof(dcfg));
+    dcfg.db_path = ":memory:";
+    dcfg.sync_mode = CFC_SYNC_MULTI_THREADED;
+    dcfg.ui_dispatcher.dispatch_fn = room_test_dispatch_fn;
+    dcfg.ui_dispatcher.ui_ctx = &uctx;
+    db_disp = NULL;
+    ASSERT_EQ(CFC_OK, cfc_room_db_open(&dcfg, &db_disp));
+
+    memset(&olog, 0, sizeof(olog));
+    sub_id = 0u;
+    ASSERT_EQ(CFC_OK, cfc_room_invalidation_subscribe(db_disp, watch_u, 1u,
+                                                      room_test_obs_cb, &olog,
+                                                      &sub_id));
+    ASSERT_EQ(CFC_OK, cfc_room_db_begin_transaction(db_disp));
+    ASSERT_EQ(CFC_OK,
+              cfc_room_invalidation_notify_tables(db_disp, watch_u, 1u));
+    ASSERT_EQ(0, olog.calls);
+    ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_UNLOCK, 0));
+    ASSERT_EQ(CFC_ERR_SYNC, cfc_room_db_commit_transaction(db_disp));
+    ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_reset());
+    ASSERT_EQ(1, olog.calls);
+    ASSERT_EQ(CFC_OK, cfc_room_invalidation_unsubscribe(db_disp, sub_id));
+    ASSERT_EQ(CFC_OK, cfc_room_db_close(&db_disp));
+  }
+
   ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_FREE, 0));
   ASSERT_EQ(CFC_ERR_SYNC, cfc_room_db_close(&db));
+  ASSERT(db != NULL);
   ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_reset());
+  ASSERT_EQ(CFC_OK, cfc_room_db_close(&db));
+  ASSERT(db == NULL);
 #endif
 
   /* OOM countdown sweep across open -> dao_create -> observe -> tx -> import */
@@ -2961,7 +3007,7 @@ TEST test_room_async_ui_dispatch_and_tx_post_commit(void) {
   uiq.post_err = CFC_ERR_SYNC;
   ASSERT_EQ(CFC_ERR_SYNC, cfc_room_invalidation_notify_table(db, "t_0"));
   uiq.post_err = CFC_OK;
-#ifdef CFC_TESTING
+#if defined(CFC_TESTING) && !defined(CFC_SINGLE_THREADED)
   /* Mutex lock failure inside cfc_room_hctx_release_destroy (lock #1) */
   ASSERT_EQ(CFC_OK, cfc_mock_mutex_fail_set(CFC_MOCK_MUTEX_OP_LOCK, 1));
   ASSERT_EQ(CFC_ERR_SYNC, cfc_room_invalidation_notify_table(db, "t_0"));
@@ -2981,7 +3027,7 @@ TEST test_room_async_ui_dispatch_and_tx_post_commit(void) {
   ASSERT_EQ(CFC_OK, uiq.fn(uiq.arg));
   ver = (int64_t)0;
   ASSERT_EQ(CFC_OK, cfc_signal_int64_get(sig0, &ver));
-#ifdef CFC_TESTING
+#if defined(CFC_TESTING) && !defined(CFC_SINGLE_THREADED)
   ASSERT_EQ((int64_t)2, ver);
 #else
   ASSERT_EQ((int64_t)1, ver);

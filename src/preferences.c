@@ -612,18 +612,42 @@ static CFC_NO_DISCARD cfc_error_e cfc_pref_sig_destroy(cfc_signal_t **sig_ptr,
 #endif
 
 /**
- * @brief Marks `prefs` dirty and flushes immediately if `auto_flush ==
- * CFC_TRUE`.
+ * @brief Marks `prefs` dirty, flushes immediately if `auto_flush == CFC_TRUE`,
+ * and preserves `prev_err`.
  * @param prefs Non-NULL preferences handle.
- * @return `CFC_OK` on success, or flush error.
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return `prev_err` if non-OK, otherwise flush result.
  */
-static CFC_NO_DISCARD cfc_error_e
-cfc_pref_commit_mutation(cfc_preferences_t *prefs) {
+static CFC_NO_DISCARD cfc_error_e cfc_pref_commit_mutation_acc_destroy(
+    cfc_preferences_t *prefs, cfc_error_e prev_err) {
   prefs->is_dirty = CFC_TRUE;
   if (prefs->auto_flush == CFC_TRUE) {
-    return cfc_preferences_flush(prefs);
+    return cfc_pref_err_acc_destroy(cfc_preferences_flush(prefs), prev_err);
   }
-  return CFC_OK;
+  return prev_err;
+}
+
+/**
+ * @brief Notifies any registered observer watching `key`, commits/flushes the
+ * mutation if `auto_flush == CFC_TRUE`, and preserves `prev_err`.
+ * @param prefs Non-NULL preferences handle.
+ * @param key Non-NULL mutated or removed key.
+ * @param entry Updated entry pointer, or NULL when `key` was removed.
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_pref_finalize_key_mutation_destroy(
+    cfc_preferences_t *prefs, const char *key, const cfc_pref_entry_t *entry,
+    cfc_error_e prev_err) {
+#ifndef CFC_NO_SIGNALS
+  return cfc_pref_commit_mutation_acc_destroy(
+      prefs, cfc_pref_err_acc_destroy(
+                 cfc_pref_notify_key_observers(prefs, key, entry), prev_err));
+#else
+  return cfc_pref_commit_mutation_acc_destroy(
+      prefs,
+      (cfc_error_e)((int)prev_err + (((key != NULL) + (entry != NULL)) * 0)));
+#endif
 }
 
 /* ========================================================================== */
@@ -1054,6 +1078,7 @@ cfc_pref_load_cfs_json(cfc_preferences_t *prefs) {
   void *raw;
   char *buf;
   size_t nread;
+  cfc_error_e close_rc;
   cfc_error_e rc;
 
   rc = cfc_pref_cfs_init_utf8(prefs->alloc, prefs->file_path, &cpath);
@@ -1062,6 +1087,7 @@ cfc_pref_load_cfs_json(cfc_preferences_t *prefs) {
   }
   fp = NULL;
   raw = NULL;
+  close_rc = CFC_OK;
   exists = cfs_false;
   rc = cfc_pref_cfs_exists_destroy(&cpath, &exists);
   if (exists == cfs_false) {
@@ -1088,13 +1114,14 @@ cfc_pref_load_cfs_json(cfc_preferences_t *prefs) {
     nread = fread(buf, 1u, (size_t)fsz, fp);
   }
   buf[nread] = '\0';
-  rc = cfc_pref_fclose_opt_destroy(&fp, CFC_OK);
+  close_rc = cfc_pref_fclose_opt_destroy(&fp, CFC_OK);
   rc = cfc_pref_deserialize_json(prefs, buf);
   if (rc != CFC_OK) {
     goto cleanup;
   }
 
 cleanup:
+  rc = cfc_pref_err_acc_destroy(rc, close_rc);
   rc = cfc_pref_fclose_opt_destroy(&fp, rc);
   rc = cfc_pref_free_acc_destroy(prefs->alloc, &raw, rc);
   return cfc_pref_cfs_path_destroy(prefs->alloc, &cpath, rc);
@@ -1663,64 +1690,51 @@ cleanup:
 
 #if defined(__EMSCRIPTEN__)
 EM_JS(void, cfc_em_storage_set_js, (const char *key, const char *val), {
-  try {
-    const k = UTF8ToString(key);
-    const v = UTF8ToString(val);
-    if (typeof window != "undefined" && window.localStorage) {
-      window.localStorage.setItem(k, v);
-    } else {
-      if (!globalThis._cfc_ls) {
-        globalThis._cfc_ls = new Map();
-      }
-      globalThis._cfc_ls.set(k, v);
+  const k = UTF8ToString(key);
+  const v = UTF8ToString(val);
+  if (typeof window != "undefined" && window.localStorage) {
+    window.localStorage.setItem(k, v);
+  } else {
+    if (!globalThis._cfc_ls) {
+      globalThis._cfc_ls = new Map();
     }
-  } catch (e) {
+    globalThis._cfc_ls.set(k, v);
   }
 })
 
 EM_JS(int, cfc_em_storage_len_js, (const char *key), {
-  try {
-    const k = UTF8ToString(key);
-    let v = null;
-    if (typeof window != "undefined" && window.localStorage) {
-      v = window.localStorage.getItem(k);
-    } else if (globalThis._cfc_ls) {
-      v = globalThis._cfc_ls.get(k) || null;
-    }
-    if (!v) {
-      return -1;
-    }
-    return lengthBytesUTF8(v);
-  } catch (e) {
+  const k = UTF8ToString(key);
+  let v = null;
+  if (typeof window != "undefined" && window.localStorage) {
+    v = window.localStorage.getItem(k);
+  } else if (globalThis._cfc_ls) {
+    v = globalThis._cfc_ls.get(k) || null;
+  }
+  if (!v) {
     return -1;
   }
+  return lengthBytesUTF8(v);
 })
 
 EM_JS(void, cfc_em_storage_read_js, (const char *key, char *dst, int cap), {
-  try {
-    const k = UTF8ToString(key);
-    let v = null;
-    if (typeof window != "undefined" && window.localStorage) {
-      v = window.localStorage.getItem(k);
-    } else if (globalThis._cfc_ls) {
-      v = globalThis._cfc_ls.get(k) || null;
-    }
-    if (v && cap > 0) {
-      stringToUTF8(v, dst, cap);
-    }
-  } catch (e) {
+  const k = UTF8ToString(key);
+  let v = null;
+  if (typeof window != "undefined" && window.localStorage) {
+    v = window.localStorage.getItem(k);
+  } else if (globalThis._cfc_ls) {
+    v = globalThis._cfc_ls.get(k) || null;
+  }
+  if (v && cap > 0) {
+    stringToUTF8(v, dst, cap);
   }
 })
 
 EM_JS(void, cfc_em_storage_remove_js, (const char *key), {
-  try {
-    const k = UTF8ToString(key);
-    if (typeof window != "undefined" && window.localStorage) {
-      window.localStorage.removeItem(k);
-    } else if (globalThis._cfc_ls) {
-      globalThis._cfc_ls.delete(k);
-    }
-  } catch (e) {
+  const k = UTF8ToString(key);
+  if (typeof window != "undefined" && window.localStorage) {
+    window.localStorage.removeItem(k);
+  } else if (globalThis._cfc_ls) {
+    globalThis._cfc_ls.delete(k);
   }
 })
 #endif
@@ -2125,17 +2139,7 @@ cfc_pref_put_str_internal(cfc_preferences_t *prefs, const char *key,
   }
 
   rc = cfc_pref_clear_entry_val_destroy(prefs->alloc, &old_val, CFC_OK);
-  if (rc != CFC_OK) {
-    goto cleanup;
-  }
-
-#ifndef CFC_NO_SIGNALS
-  rc = cfc_pref_notify_key_observers(prefs, key, slot);
-  if (rc != CFC_OK) {
-    goto cleanup;
-  }
-#endif
-  return cfc_pref_commit_mutation(prefs);
+  return cfc_pref_finalize_key_mutation_destroy(prefs, key, slot, rc);
 
 cleanup:
   return cfc_pref_scrub_free_str_destroy(prefs->alloc, &dup_val, rc);
@@ -2207,17 +2211,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_pref_put_scalar(
   prefs->is_dirty = CFC_TRUE;
 
   rc = cfc_pref_clear_entry_val_destroy(prefs->alloc, &old_val, CFC_OK);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-
-#ifndef CFC_NO_SIGNALS
-  rc = cfc_pref_notify_key_observers(prefs, key, slot);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-#endif
-  return cfc_pref_commit_mutation(prefs);
+  return cfc_pref_finalize_key_mutation_destroy(prefs, key, slot, rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_preferences_set_int32(cfc_preferences_t *prefs,
@@ -2364,17 +2358,7 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_set_binary(cfc_preferences_t *prefs,
   prefs->is_dirty = CFC_TRUE;
 
   rc = cfc_pref_clear_entry_val_destroy(prefs->alloc, &old_val, CFC_OK);
-  if (rc != CFC_OK) {
-    goto cleanup;
-  }
-
-#ifndef CFC_NO_SIGNALS
-  rc = cfc_pref_notify_key_observers(prefs, key, slot);
-  if (rc != CFC_OK) {
-    goto cleanup;
-  }
-#endif
-  return cfc_pref_commit_mutation(prefs);
+  return cfc_pref_finalize_key_mutation_destroy(prefs, key, slot, rc);
 
 cleanup:
   return cfc_pref_free_acc_destroy(prefs->alloc, &dup_blob, rc);
@@ -2453,17 +2437,7 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_remove_key(cfc_preferences_t *prefs,
         prefs->entries[j] = prefs->entries[j + 1u];
       }
       prefs->count -= 1u;
-      prefs->is_dirty = CFC_TRUE;
-      if (rc != CFC_OK) {
-        return rc;
-      }
-#ifndef CFC_NO_SIGNALS
-      rc = cfc_pref_notify_key_observers(prefs, key, NULL);
-      if (rc != CFC_OK) {
-        return rc;
-      }
-#endif
-      return cfc_pref_commit_mutation(prefs);
+      return cfc_pref_finalize_key_mutation_destroy(prefs, key, NULL, rc);
     }
   }
   return CFC_ERR_NOT_FOUND;
@@ -2494,10 +2468,7 @@ CFC_NO_DISCARD cfc_error_e cfc_preferences_clear_all(cfc_preferences_t *prefs) {
                                        prefs->observers[i].default_val, err);
   }
 #endif
-  if (err != CFC_OK) {
-    return err;
-  }
-  return cfc_pref_commit_mutation(prefs);
+  return cfc_pref_commit_mutation_acc_destroy(prefs, err);
 }
 
 CFC_NO_DISCARD cfc_error_e

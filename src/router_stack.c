@@ -138,10 +138,36 @@ static CFC_NO_DISCARD cfc_error_e cfc_router_entry_cleanup_destroy(
   return err;
 }
 
+#ifndef CFC_NO_SIGNALS
+/**
+ * @brief Sets a router `STRING` signal while preserving `prev_err`.
+ * @param sig Non-NULL target `STRING` signal.
+ * @param val NUL-terminated string value to emit.
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return `prev_err` if non-OK, otherwise signal set result.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_router_sig_str_acc_destroy(
+    cfc_signal_t *sig, const char *val, cfc_error_e prev_err) {
+  return cfc_router_err_acc_destroy(cfc_signal_string_set(sig, val), prev_err);
+}
+
+/**
+ * @brief Sets a router `BOOL` signal while preserving `prev_err`.
+ * @param sig Non-NULL target `BOOL` signal.
+ * @param val Boolean value to emit.
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return `prev_err` if non-OK, otherwise signal set result.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_router_sig_bool_acc_destroy(
+    cfc_signal_t *sig, cfc_bool_e val, cfc_error_e prev_err) {
+  return cfc_router_err_acc_destroy(cfc_signal_bool_set(sig, val), prev_err);
+}
+#endif
+
 /**
  * @brief Synchronizes the router's reactive signals with current stack state.
  * @param router Non-NULL router handle (must have `active_depth > 0`).
- * @return CFC_OK on success, or signal update error code.
+ * @return CFC_OK on success, or earliest signal update error code.
  */
 static CFC_NO_DISCARD cfc_error_e
 cfc_router_sync_signals(cfc_router_t *router) {
@@ -155,19 +181,11 @@ cfc_router_sync_signals(cfc_router_t *router) {
   can_back = (router->active_depth > 1u) ? CFC_TRUE : CFC_FALSE;
   can_fwd = (router->active_depth < router->stack_total) ? CFC_TRUE : CFC_FALSE;
 
-  rc = cfc_signal_string_set(router->path_signal, cur_path);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  rc = cfc_signal_bool_set(router->can_go_back_signal, can_back);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  rc = cfc_signal_bool_set(router->can_go_forward_signal, can_fwd);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  return CFC_OK;
+  rc = cfc_router_sig_str_acc_destroy(router->path_signal, cur_path, CFC_OK);
+  rc =
+      cfc_router_sig_bool_acc_destroy(router->can_go_back_signal, can_back, rc);
+  return cfc_router_sig_bool_acc_destroy(router->can_go_forward_signal, can_fwd,
+                                         rc);
 #else
   return (cfc_error_e)((int)CFC_OK + ((router == NULL) * 0));
 #endif

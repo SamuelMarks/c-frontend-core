@@ -894,13 +894,44 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_set(cfc_i18n_t *i18n, const char *locale,
 }
 
 /**
- * @brief Recursively flattens a `JSON_Object` tree into dot-delimited keys in
- * `cat`.
+ * @brief Recursively validates that every key in `obj` is non-empty and every
+ * value is either a `JSONString` leaf or a nested `JSONObject`.
+ * @param obj Non-NULL `JSON_Object`.
+ * @return `CFC_OK` if valid, or `CFC_ERR_PARSE`.
+ */
+static CFC_NO_DISCARD cfc_error_e
+cfc_i18n_validate_json_obj(const JSON_Object *obj) {
+  size_t i;
+  const char *subkey;
+  const JSON_Value *child;
+  cfc_error_e rc;
+
+  for (i = 0u; i < obj->count; ++i) {
+    subkey = obj->names[i];
+    child = obj->values[i];
+    if (subkey[0] == '\0') {
+      return CFC_ERR_PARSE;
+    }
+    if (child->type == JSONObject) {
+      rc = cfc_i18n_validate_json_obj(child->object_val);
+      if (rc != CFC_OK) {
+        return rc;
+      }
+    } else if (child->type != JSONString) {
+      return CFC_ERR_PARSE;
+    }
+  }
+  return CFC_OK;
+}
+
+/**
+ * @brief Recursively flattens a pre-validated `JSON_Object` tree into
+ * dot-delimited keys in `cat`.
  * @param alloc Optional custom allocator.
  * @param cat Non-NULL target catalog.
  * @param prefix Optional dot prefix (NULL at root level).
- * @param obj Non-NULL `JSON_Object`.
- * @return `CFC_OK`, `CFC_ERR_PARSE`, or `CFC_ERR_NOMEM`.
+ * @param obj Non-NULL pre-validated `JSON_Object`.
+ * @return `CFC_OK` or `CFC_ERR_NOMEM`.
  */
 static CFC_NO_DISCARD cfc_error_e
 cfc_i18n_flatten_json_obj(const cfc_allocator_t *alloc, cfc_i18n_catalog_t *cat,
@@ -920,12 +951,6 @@ cfc_i18n_flatten_json_obj(const cfc_allocator_t *alloc, cfc_i18n_catalog_t *cat,
   for (i = 0u; i < obj->count; ++i) {
     subkey = obj->names[i];
     child = obj->values[i];
-    if (subkey[0] == '\0') {
-      return CFC_ERR_PARSE;
-    }
-    if (child->type != JSONString && child->type != JSONObject) {
-      return CFC_ERR_PARSE;
-    }
 
     if (prefix == NULL) {
       eff_key = subkey;
@@ -986,6 +1011,10 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_load_catalog_json(cfc_i18n_t *i18n,
     rc = CFC_ERR_PARSE;
     goto cleanup;
   }
+  rc = cfc_i18n_validate_json_obj(root_val->object_val);
+  if (rc != CFC_OK) {
+    goto cleanup;
+  }
 
   cat = NULL;
   rc = cfc_i18n_ensure_catalog(i18n, locale, &cat);
@@ -1032,6 +1061,7 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_load_catalog_file(cfc_i18n_t *i18n,
   void *raw;
   char *buf;
   size_t nread;
+  cfc_error_e close_rc;
   cfc_error_e rc;
 
   if (i18n == NULL || locale == NULL || locale[0] == '\0' ||
@@ -1045,6 +1075,7 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_load_catalog_file(cfc_i18n_t *i18n,
   }
   fp = NULL;
   raw = NULL;
+  close_rc = CFC_OK;
   exists = cfs_false;
   rc = cfc_i18n_cfs_exists_destroy(&cpath, &exists);
   if (exists == cfs_false) {
@@ -1073,13 +1104,14 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_load_catalog_file(cfc_i18n_t *i18n,
     nread = fread(buf, 1u, (size_t)fsz, fp);
   }
   buf[nread] = '\0';
-  rc = cfc_i18n_fclose_opt_destroy(&fp, CFC_OK);
+  close_rc = cfc_i18n_fclose_opt_destroy(&fp, CFC_OK);
   rc = cfc_i18n_load_catalog_json(i18n, locale, buf);
   if (rc != CFC_OK) {
     goto cleanup;
   }
 
 cleanup:
+  rc = cfc_i18n_err_acc_destroy(rc, close_rc);
   rc = cfc_i18n_fclose_opt_destroy(&fp, rc);
   rc = cfc_i18n_free_acc_destroy(i18n->alloc, &raw, rc);
   return cfc_i18n_cfs_path_destroy(i18n->alloc, &cpath, rc);

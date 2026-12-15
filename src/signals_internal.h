@@ -13,7 +13,7 @@
 
 #ifdef __cplusplus
 extern "C" {
-#endif
+#endif /* __cplusplus */
 
 #ifndef CFC_NO_SIGNALS
 
@@ -48,6 +48,6 @@ CFC_SIGNALS_INTERNAL_API CFC_NO_DISCARD cfc_error_e cfc_signal_set_adopt(
 
 #ifdef __cplusplus
 }
-#endif
+#endif /* __cplusplus */
 
 #endif /* CFC_SIGNALS_INTERNAL_H */
