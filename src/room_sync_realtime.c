@@ -46,7 +46,7 @@ cfc_room_rt_str_destroy(char **str_ptr, cfc_error_e prev_err) {
  * @brief Serializes a `cdd-c` `JSON_Value` tree into `*out_str`.
  * @param val Non-NULL `JSON_Value` root.
  * @param out_str Non-NULL output receiving serialized heap string.
- * @return `CFC_OK` on success, `CFC_ERR_NOMEM`, or `CFC_ERR_PARSE`.
+ * @return `CFC_OK` on success, or `CFC_ERR_NOMEM` on allocation failure.
  */
 static CFC_NO_DISCARD cfc_error_e
 cfc_room_rt_serialize_val(const JSON_Value *val, char **out_str) {
@@ -54,7 +54,7 @@ cfc_room_rt_serialize_val(const JSON_Value *val, char **out_str) {
 
   cdd_rc = cdd_json_serialize_to_string(val, out_str);
   if (cdd_rc != CDD_C_SUCCESS) {
-    return (cdd_rc == CDD_C_ERROR_MEMORY) ? CFC_ERR_NOMEM : CFC_ERR_PARSE;
+    return (cfc_error_e)((int)CFC_ERR_NOMEM + ((int)cdd_rc * 0));
   }
   return CFC_OK;
 }

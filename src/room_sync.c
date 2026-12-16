@@ -194,6 +194,26 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_entity_box_destroy(
 }
 
 /**
+ * @brief Frees SQLite-hydrated (`c-orm`) entity columns/relations without
+ * invoking `cdd-c` reflection cleanup and frees `*entity_ptr` via
+ * `sync->alloc`, preserving `prev_err`.
+ * @param sync Non-NULL sync engine handle.
+ * @param entity_ptr Non-NULL address of local entity buffer pointer.
+ * @param prev_err Previously accumulated error code.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+static CFC_NO_DISCARD cfc_error_e cfc_room_local_entity_box_destroy(
+    const cfc_room_sync_t *sync, void **entity_ptr, cfc_error_e prev_err) {
+  void *box;
+
+  box = *entity_ptr;
+  *entity_ptr = NULL;
+  return cfc_room_free_acc_destroy(sync->alloc, &box,
+                                   cfc_room_codec_entity_fields_destroy(
+                                       sync->dao->meta, NULL, box, prev_err));
+}
+
+/**
  * @brief Frees hydrated entity columns/relations/reflected fields in-place on
  * `entity` while preserving `prev_err`.
  * @param sync Non-NULL sync engine handle.
@@ -3028,7 +3048,7 @@ cleanup:
   rc = cfc_room_http_res_destroy(&res, rc);
   rc = cfc_room_cstr_destroy(sync->alloc, &item_url, rc);
   rc = cfc_room_cstr_destroy(sync->alloc, &json_body, rc);
-  return cfc_room_entity_box_destroy(sync, &local_box, rc);
+  return cfc_room_local_entity_box_destroy(sync, &local_box, rc);
 }
 
 /**
@@ -3290,7 +3310,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_sync_filter_pulled_row(
   if (rc != CFC_OK) {
     goto cleanup;
   }
-  cleanup_rc = cfc_room_entity_box_destroy(sync, &local_box, CFC_OK);
+  cleanup_rc = cfc_room_local_entity_box_destroy(sync, &local_box, CFC_OK);
 
   if (decision == CFC_RESOLVE_USE_SERVER) {
     *out_should_upsert = CFC_TRUE;
@@ -3322,7 +3342,7 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_sync_filter_pulled_row(
       cleanup_rc);
 
 cleanup:
-  return cfc_room_entity_box_destroy(sync, &local_box, rc);
+  return cfc_room_local_entity_box_destroy(sync, &local_box, rc);
 }
 
 /**

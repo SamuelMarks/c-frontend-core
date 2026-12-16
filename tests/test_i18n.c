@@ -636,6 +636,15 @@ TEST test_i18n_formatters_plurals_and_interpolation(void) {
   ASSERT_EQ(CFC_OK, cfc_i18n_format_date("en_gb-posix", (int64_t)86400000, NULL,
                                          buf, sizeof(buf)));
   ASSERT_STR_EQ("02/01/1970", buf);
+  ASSERT_EQ(CFC_OK, cfc_i18n_format_date("en_gb_posix", (int64_t)86400000, NULL,
+                                         buf, sizeof(buf)));
+  ASSERT_STR_EQ("02/01/1970", buf);
+  ASSERT_EQ(CFC_OK, cfc_i18n_format_date("en-US", (int64_t)86400000, NULL, buf,
+                                         sizeof(buf)));
+  ASSERT_STR_EQ("01/02/1970", buf);
+  ASSERT_EQ(CFC_OK, cfc_i18n_format_date("en-GA", (int64_t)86400000, NULL, buf,
+                                         sizeof(buf)));
+  ASSERT_STR_EQ("01/02/1970", buf);
   ASSERT_EQ(CFC_OK, cfc_i18n_format_date("en-GBP", (int64_t)86400000, NULL, buf,
                                          sizeof(buf)));
   ASSERT_STR_EQ("01/02/1970", buf);
@@ -781,8 +790,8 @@ TEST test_i18n_formatters_plurals_and_interpolation(void) {
   args[3].value = "nope";
 
   ASSERT_EQ(CFC_OK, cfc_i18n_interpolate(
-                        "Hi {literal} {{ name }}{{empty}} & {{missing}}!", args,
-                        4u, buf, sizeof(buf)));
+                        "Hi {literal} {{ \tname\t }}{{empty}} & {{missing}}!",
+                        args, 4u, buf, sizeof(buf)));
   ASSERT_STR_EQ("Hi {literal} Ada & {{missing}}!", buf);
 
   ASSERT_EQ(CFC_ERR_PARSE, cfc_i18n_interpolate("Unclosed {{name", args, 3u,

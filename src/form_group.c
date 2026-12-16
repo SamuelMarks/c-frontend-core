@@ -867,9 +867,7 @@ CFC_NO_DISCARD cfc_error_e cfc_form_group_validate_orm_meta(
     goto cleanup;
   }
 
-  *out_valid = (all_ok == CFC_TRUE && group->status == CFC_FORM_VALID)
-                   ? CFC_TRUE
-                   : CFC_FALSE;
+  *out_valid = all_ok;
 
 cleanup:
   return cfc_form_free_acc_destroy(group->alloc, &buf, rc);

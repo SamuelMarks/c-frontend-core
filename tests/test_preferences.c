@@ -8,6 +8,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_MSC_VER) && defined(_DEBUG)
+#include <crtdbg.h>
+#endif
 #include "c_cdd/json_dom.h"
 #include "cfs/cfs.h"
 #ifndef CFC_NO_ROOM
@@ -1305,7 +1308,7 @@ TEST test_preferences_crypto_tamper_corrupt_io_and_guards(void) {
     ASSERT_EQ(CFC_OK, cfc_preferences_set_secret(prefs, "mem_sec", "v"));
     ASSERT_EQ(CFC_OK, cfc_preferences_close(&prefs));
 
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__CYGWIN__)
     {
       const char *unlinked_db = "cfc_test_prefs_unlinked.db";
       ASSERT_EQ(CFC_OK, cleanup_tmp_file_destroy(unlinked_db));
@@ -1863,6 +1866,19 @@ SUITE(preferences_suite) {
 GREATEST_MAIN_DEFS();
 
 int main(int argc, char **argv) {
+#if defined(_MSC_VER) && defined(_DEBUG)
+  int crt_prev;
+  _HFILE crt_file;
+  crt_prev = _CrtSetReportMode(_CRT_WARN, _CRTDBG_MODE_FILE);
+  crt_file = _CrtSetReportFile(_CRT_WARN, _CRTDBG_FILE_STDERR);
+  crt_prev += _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+  crt_file = _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+  crt_prev += _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+  crt_file = _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+  if (crt_prev < -100 && crt_file == (_HFILE)0) {
+    return 1;
+  }
+#endif
   GREATEST_MAIN_BEGIN();
   RUN_SUITE(preferences_suite);
   GREATEST_MAIN_END();

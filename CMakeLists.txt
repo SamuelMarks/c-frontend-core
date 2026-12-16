@@ -371,6 +371,7 @@ function(cfc_apply_target_common target_name)
         endif()
     endif()
     if(CFC_IS_TOP_LEVEL)
+        file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/bin" "${PROJECT_BINARY_DIR}/lib")
         set_target_properties("${target_name}" PROPERTIES
             RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin"
             LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/lib"

@@ -853,6 +853,12 @@ TEST test_safe_strings(void) {
   ASSERT_STR_EQ("front", dup);
   rc = cfc_free_ptr(dup);
   ASSERT_EQ(CFC_OK, rc);
+
+  rc = cfc_strndup(NULL, "hi", 10, &dup);
+  ASSERT_EQ(CFC_OK, rc);
+  ASSERT_STR_EQ("hi", dup);
+  rc = cfc_free_ptr(dup);
+  ASSERT_EQ(CFC_OK, rc);
   PASS();
 }
 

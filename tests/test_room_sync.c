@@ -10,6 +10,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_MSC_VER) && defined(_DEBUG)
+#include <crtdbg.h>
+#endif
 #include "c_cdd/json_dom.h"
 #include "c_cdd/reflect.h"
 #include "greatest.h"
@@ -1782,13 +1785,15 @@ static CFC_NO_DISCARD cfc_error_e test_conflict_resolver(
   }
   *out_resolution = cctx->mode;
   if (cctx->mode == CFC_RESOLVE_USE_MERGED) {
+    c_orm_error_t orm_rc;
     lt = (const sync_task_t *)local_entity;
     st = (const sync_task_t *)server_entity;
     mt = (sync_task_t *)out_merged_entity;
     mt->id = (st != NULL) ? st->id : ((lt != NULL) ? lt->id : 1);
     mt->done = 1;
     mt->updated_at = (int64_t)999;
-    return cfc_strdup(NULL, "Merged Title", &mt->title);
+    orm_rc = c_orm_strdup("Merged Title", &mt->title);
+    return (orm_rc == C_ORM_OK) ? CFC_OK : CFC_ERR_NOMEM;
   }
   return CFC_OK;
 }
@@ -1937,6 +1942,15 @@ TEST test_room_sync_all_conflict_policies(void) {
   hctx.steps[1].transport_rc = C_ABSTRACT_HTTP_ERR_IO;
   hctx.step_count = 2u;
   ASSERT_EQ(CFC_ERR_NETWORK, cfc_room_sync_push(sync));
+
+  /* Force-push HTTP_DELETE retry returning HTTP 500 (non-2xx, non-404) */
+  ASSERT_EQ(CFC_OK, cfc_room_dao_delete_by_id_int32(dao, 1));
+  ASSERT_EQ(CFC_OK, init_mock_http(&client, &hctx));
+  hctx.steps[0].status_code = 409;
+  hctx.steps[1].status_code = 500;
+  hctx.step_count = 2u;
+  ASSERT_EQ(CFC_ERR_HTTP_STATUS, cfc_room_sync_push(sync));
+  ASSERT_EQ(CFC_OK, cfc_room_dao_insert(dao, &t));
   ASSERT_EQ(CFC_OK, cfc_room_sync_destroy(&sync));
 
   /* --- Policy 3: LAST_WRITE_WINS (INT64 tasks & INT32 notes timestamps) --- */
@@ -4440,7 +4454,11 @@ static CFC_NO_DISCARD cfc_error_e midpage_fail_conflict_resolver(
   mt->id = 1;
   mt->done = true;
   mt->updated_at = (int64_t)777;
-  return cfc_strdup(NULL, "MergedRow1", &mt->title);
+  {
+    c_orm_error_t orm_rc;
+    orm_rc = c_orm_strdup("MergedRow1", &mt->title);
+    return (orm_rc == C_ORM_OK) ? CFC_OK : CFC_ERR_NOMEM;
+  }
 }
 
 /**
@@ -4504,23 +4522,16 @@ static CFC_NO_DISCARD cfc_error_e ext_task_merge_resolver(
     cfc_room_sync_t *sync, const char *pk_text, const void *local_entity,
     const void *server_entity, void *out_merged_entity, void *userdata,
     cfc_room_conflict_resolution_e *out_resolution) {
-  sync_ext_task_t *mt;
-  cfc_error_e rc;
-
-  if (sync == NULL || pk_text == NULL || local_entity == NULL ||
-      server_entity == NULL || userdata != NULL) {
+  if (pk_text == NULL || local_entity == NULL || server_entity == NULL ||
+      userdata != NULL) {
     /* allow */
   }
   *out_resolution = CFC_RESOLVE_USE_MERGED;
-  mt = (sync_ext_task_t *)out_merged_entity;
-  mt->id = 1;
-  mt->done = true;
-  mt->updated_at = (int64_t)999;
-  rc = cfc_strdup(NULL, "MergedExtTitle", &mt->title);
-  if (rc != CFC_OK) {
-    return rc;
-  }
-  return cfc_strdup(NULL, "MergedExtTag", &mt->extra_tag);
+  return cfc_room_json_entity_from_string(
+      sync->dao->meta, &sync->json_codec,
+      "{\"id\":1,\"title\":\"MergedExtTitle\",\"done\":true,"
+      "\"updated_at\":999,\"extra_tag\":\"MergedExtTag\"}",
+      out_merged_entity);
 }
 
 /** @brief State for pending_dirty_count_signal failing effect probe. */
@@ -4816,8 +4827,8 @@ TEST test_room_sync_cleanup_and_tx_rollback_regressions(void) {
     ASSERT_EQ(CFC_OK, cfc_room_dao_create(fdb, &g_sync_task_meta, &fdao));
 
     memset(&tok, 0, sizeof(tok));
-    ASSERT_EQ(CFC_OK, cfc_strdup(NULL, "init_access", &tok.access_token));
-    ASSERT_EQ(CFC_OK, cfc_strdup(NULL, "init_refresh", &tok.refresh_token));
+    ASSERT_EQ(C_ORM_OK, c_orm_strdup("init_access", &tok.access_token));
+    ASSERT_EQ(C_ORM_OK, c_orm_strdup("init_refresh", &tok.refresh_token));
     tok.expires_in = 3600;
     tok.created_at = 1000;
 
@@ -4888,8 +4899,8 @@ TEST test_room_sync_cleanup_and_tx_rollback_regressions(void) {
 
     fctx.free_err = CFC_OK;
     ASSERT_EQ(CFC_OK, cfc_room_sync_destroy(&fsync));
-    ASSERT_EQ(CFC_OK, cfc_free_ptr(tok.access_token));
-    ASSERT_EQ(CFC_OK, cfc_free_ptr(tok.refresh_token));
+    ASSERT_EQ(C_ORM_OK, c_orm_system_free(tok.access_token));
+    ASSERT_EQ(C_ORM_OK, c_orm_system_free(tok.refresh_token));
     ASSERT_EQ(CFC_OK, cfc_room_dao_destroy(&fdao));
     ASSERT_EQ(CFC_OK, cfc_room_db_close(&fdb));
   }
@@ -4921,6 +4932,19 @@ SUITE(room_sync_suite) {
 GREATEST_MAIN_DEFS();
 
 int main(int argc, char **argv) {
+#if defined(_MSC_VER) && defined(_DEBUG)
+  int crt_prev;
+  _HFILE crt_file;
+  crt_prev = _CrtSetReportMode(_CRT_WARN, _CRTDBG_MODE_FILE);
+  crt_file = _CrtSetReportFile(_CRT_WARN, _CRTDBG_FILE_STDERR);
+  crt_prev += _CrtSetReportMode(_CRT_ERROR, _CRTDBG_MODE_FILE);
+  crt_file = _CrtSetReportFile(_CRT_ERROR, _CRTDBG_FILE_STDERR);
+  crt_prev += _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
+  crt_file = _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+  if (crt_prev < -100 && crt_file == (_HFILE)0) {
+    return 1;
+  }
+#endif
   GREATEST_MAIN_BEGIN();
   RUN_SUITE(room_sync_suite);
   GREATEST_MAIN_END();

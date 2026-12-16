@@ -1618,6 +1618,13 @@ TEST test_form_orm_column_and_group_validation(void) {
   ASSERT_EQ(CFC_OK, cfc_form_group_validate_orm_meta(grp, &g_emp_meta, &ok));
   ASSERT_EQ(CFC_TRUE, ok);
 
+  /* Also verify non-nullable BOOL column populated with CFC_FALSE */
+  memset(&v, 0, sizeof(v));
+  v.bool_val = CFC_FALSE;
+  ASSERT_EQ(CFC_OK, cfc_form_control_set_value(c_act, v));
+  ASSERT_EQ(CFC_OK, cfc_form_group_validate_orm_meta(grp, &g_emp_meta, &ok));
+  ASSERT_EQ(CFC_TRUE, ok);
+
   ASSERT_EQ(CFC_OK, cfc_form_group_destroy(&grp));
   PASS();
 }
@@ -2163,6 +2170,12 @@ TEST test_forms_exhaustive_branches(void) {
   v.str_val = (char *)(size_t)("a+b_0@Ex1.Co");
   ASSERT_EQ(CFC_OK, cfc_validator_email(ctrl, v, NULL, &ok, &msg));
   ASSERT_EQ(CFC_TRUE, ok);
+  v.str_val = (char *)(size_t)("Alice@Ex1.Co");
+  ASSERT_EQ(CFC_OK, cfc_validator_email(ctrl, v, NULL, &ok, &msg));
+  ASSERT_EQ(CFC_TRUE, ok);
+  v.str_val = (char *)(size_t)("a\x7f@Ex1.Co");
+  ASSERT_EQ(CFC_OK, cfc_validator_email(ctrl, v, NULL, &ok, &msg));
+  ASSERT_EQ(CFC_FALSE, ok);
   v.str_val = (char *)(size_t)("a@b.c-");
   ASSERT_EQ(CFC_OK, cfc_validator_email(ctrl, v, NULL, &ok, &msg));
   ASSERT_EQ(CFC_FALSE, ok);
@@ -2214,6 +2227,8 @@ TEST test_forms_exhaustive_branches(void) {
   ASSERT_EQ(CFC_ERR_PARSE, cfc_pattern_match("^[a-\\s]$", "a", &ok));
   ASSERT_EQ(CFC_OK, cfc_pattern_match("^\\w+$", "Az_9", &ok));
   ASSERT_EQ(CFC_TRUE, ok);
+  ASSERT_EQ(CFC_OK, cfc_pattern_match("^\\d+$", "a", &ok));
+  ASSERT_EQ(CFC_FALSE, ok);
   ASSERT_EQ(CFC_OK, cfc_pattern_match("^\\w+$", "/", &ok));
   ASSERT_EQ(CFC_FALSE, ok);
   ASSERT_EQ(CFC_OK, cfc_pattern_match("^\\w+$", ":", &ok));

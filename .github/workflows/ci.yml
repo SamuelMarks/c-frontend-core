@@ -16,6 +16,7 @@ jobs:
 
   ast-and-coverage-gates:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -29,9 +30,9 @@ jobs:
 
       - name: Install analysis dependencies
         run: |
-          sudo apt-get update
-          sudo apt-get install -y clang libclang-dev clang-format doxygen gcovr python3-pip
-          python3 -m pip install libclang
+          DEBIAN_FRONTEND=noninteractive sudo apt-get update
+          DEBIAN_FRONTEND=noninteractive sudo apt-get install -y clang libclang-dev clang-format doxygen gcovr python3-pip
+          python3 -m pip install --upgrade libclang gcovr
 
       - name: Configure with compile_commands.json and coverage
         run: |
