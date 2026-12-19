@@ -312,9 +312,13 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_format_currency(const char *locale,
  * @param val Non-negative integer value.
  * @param width Minimum zero-padded width (`2`, `3`, or `4`).
  * @param tmp Destination character buffer of at least 22 bytes.
- * @return Length of formatted string in `tmp`.
+ * @param out_len Non-NULL output receiving length of formatted string in `tmp`.
+ * @param prev_err Previously accumulated error.
+ * @return `prev_err` unchanged.
  */
-static size_t calc_uint_padded(uint64_t val, size_t width, char *tmp) {
+static CFC_NO_DISCARD cfc_error_e
+cfc_i18n_uint_padded_destroy(uint64_t val, size_t width, char *tmp,
+                             size_t *out_len, cfc_error_e prev_err) {
   char rev[24];
   size_t n;
   size_t i;
@@ -334,19 +338,24 @@ static size_t calc_uint_padded(uint64_t val, size_t width, char *tmp) {
     tmp[i] = rev[n - 1u - i];
   }
   tmp[n] = '\0';
-  return n;
+  *out_len = n;
+  return prev_err;
 }
 
 /**
  * @brief Checks if `locale` contains a `-GB` or `_GB` region subtag
  * (case-insensitive).
  * @param locale Optional BCP-47 locale tag.
- * @return `1` if GB region subtag is present, `0` otherwise.
+ * @param out_has_gb Non-NULL output receiving `CFC_TRUE` if GB region subtag
+ * is present, `CFC_FALSE` otherwise.
+ * @return `CFC_OK` always.
  */
-static int calc_has_gb_region(const char *locale) {
+static CFC_NO_DISCARD cfc_error_e
+cfc_i18n_has_gb_region_destroy(const char *locale, cfc_bool_e *out_has_gb) {
   size_t i;
+  *out_has_gb = CFC_FALSE;
   if (locale == NULL) {
-    return 0;
+    return CFC_OK;
   }
   for (i = 0u; locale[i] != '\0'; ++i) {
     if ((locale[i] == '-' || locale[i] == '_') &&
@@ -354,10 +363,11 @@ static int calc_has_gb_region(const char *locale) {
         (locale[i + 2u] == 'B' || locale[i + 2u] == 'b') &&
         (locale[i + 3u] == '\0' || locale[i + 3u] == '-' ||
          locale[i + 3u] == '_')) {
-      return 1;
+      *out_has_gb = CFC_TRUE;
+      return CFC_OK;
     }
   }
-  return 0;
+  return CFC_OK;
 }
 
 /**
@@ -373,6 +383,8 @@ static CFC_NO_DISCARD cfc_error_e cfc_i18n_select_date_pattern_destroy(
   static const char *const dot_langs[2] = {"de", "ru"};
   static const char *const dmy_langs[4] = {"fr", "es", "it", "pt"};
   size_t i;
+  cfc_bool_e has_gb;
+  cfc_error_e rc;
 
   for (i = 0u; i < 3u; ++i) {
     if (strcmp(lang, ymd_langs[i]) == 0) {
@@ -392,12 +404,14 @@ static CFC_NO_DISCARD cfc_error_e cfc_i18n_select_date_pattern_destroy(
       return CFC_OK;
     }
   }
-  if (calc_has_gb_region(locale) != 0) {
+  has_gb = CFC_FALSE;
+  rc = cfc_i18n_has_gb_region_destroy(locale, &has_gb);
+  if (has_gb == CFC_TRUE) {
     *out_pattern = "%d/%m/%Y";
-    return CFC_OK;
+    return rc;
   }
   *out_pattern = "%m/%d/%Y";
-  return CFC_OK;
+  return rc;
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_i18n_format_date(const char *locale,
@@ -496,19 +510,26 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_format_date(const char *locale,
 
     if (spec == 'Y') {
       if (year < (int64_t)0) {
+        size_t sub_len;
         tok[0] = '-';
-        tok_len = 1u + calc_uint_padded((uint64_t)(-year), 4u, tok + 1);
+        sub_len = 0u;
+        rc = cfc_i18n_uint_padded_destroy((uint64_t)(-year), 4u, tok + 1,
+                                          &sub_len, rc);
+        tok_len = 1u + sub_len;
       } else {
-        tok_len = calc_uint_padded((uint64_t)year, 4u, tok);
+        rc =
+            cfc_i18n_uint_padded_destroy((uint64_t)year, 4u, tok, &tok_len, rc);
       }
     } else if (spec == 'm') {
-      tok_len = calc_uint_padded((uint64_t)month, 2u, tok);
+      rc = cfc_i18n_uint_padded_destroy((uint64_t)month, 2u, tok, &tok_len, rc);
     } else if (spec == 'd') {
-      tok_len = calc_uint_padded((uint64_t)day, 2u, tok);
+      rc = cfc_i18n_uint_padded_destroy((uint64_t)day, 2u, tok, &tok_len, rc);
     } else if (spec == 'H') {
-      tok_len = calc_uint_padded((uint64_t)hour24, 2u, tok);
+      rc =
+          cfc_i18n_uint_padded_destroy((uint64_t)hour24, 2u, tok, &tok_len, rc);
     } else if (spec == 'I') {
-      tok_len = calc_uint_padded((uint64_t)hour12, 2u, tok);
+      rc =
+          cfc_i18n_uint_padded_destroy((uint64_t)hour12, 2u, tok, &tok_len, rc);
     } else if (spec == 'p') {
       if (hour24 < 12u) {
         tok[0] = 'A';
@@ -519,11 +540,14 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_format_date(const char *locale,
       tok[2] = '\0';
       tok_len = 2u;
     } else if (spec == 'M') {
-      tok_len = calc_uint_padded((uint64_t)minute, 2u, tok);
+      rc =
+          cfc_i18n_uint_padded_destroy((uint64_t)minute, 2u, tok, &tok_len, rc);
     } else if (spec == 'S') {
-      tok_len = calc_uint_padded((uint64_t)second, 2u, tok);
+      rc =
+          cfc_i18n_uint_padded_destroy((uint64_t)second, 2u, tok, &tok_len, rc);
     } else if (spec == 'L') {
-      tok_len = calc_uint_padded((uint64_t)ms_rem, 3u, tok);
+      rc =
+          cfc_i18n_uint_padded_destroy((uint64_t)ms_rem, 3u, tok, &tok_len, rc);
     } else if (spec == '%') {
       tok[0] = '%';
       tok[1] = '\0';

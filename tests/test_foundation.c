@@ -5,12 +5,14 @@
  */
 
 /* clang-format off */
+#define GREATEST_IMPLEMENTATION
 #include <stdlib.h>
 #include <string.h>
 #include "greatest.h"
 #include "c_abstract_http/http_types.h"
 #include "cfs/cfs.h"
 #include "cfc/cfc.h"
+#include "test_oom_common.h"
 /* clang-format on */
 
 /**
@@ -1037,18 +1039,209 @@ TEST test_sync_and_dispatcher(void) {
   PASS();
 }
 
+/** @brief Row descriptor for strict-C89 RUN_TABLE error-string matrix. */
+typedef struct test_err_table_row {
+  /** @brief Case suffix appended by RUN_TABLE. */
+  const char *name;
+  /** @brief Enumerated error code under test. */
+  cfc_error_e code;
+  /** @brief Substring expected inside cfc_error_string output. */
+  const char *expected_substr;
+} test_err_table_row_t;
+
+/** @brief Helper assertion sub-function exercised via CHECK_CALL. */
+TEST assert_error_row_valid_helper(const test_err_table_row_t *row) {
+  const char *msg = NULL;
+  cfc_error_e rc = CFC_OK;
+
+  ASSERT_NOT_NULL(row);
+  rc = cfc_error_string(row->code, &msg);
+  ASSERT_ENUM_EQ(CFC_OK, rc, cfc_greatest_error_str);
+  ASSERT_NOT_NULL(msg);
+  EXPECT_STR_CONTAINS(msg, row->expected_substr);
+  PASS();
+}
+
+/** @brief Parametric table row test invoked by RUN_TABLE. */
+TEST test_error_string_table_row(const test_err_table_row_t *row) {
+  ASSERT_NOT_NULL(row);
+  SCOPED_TRACE_BEGIN(row->name);
+  CHECK_CALL(assert_error_row_valid_helper(row));
+  SCOPED_TRACE_END();
+  PASS();
+}
+
+/**
+ * @brief Exhaustive greatest.h tracked OOM sweep target covering cfc_allocator,
+ * cfc_arena, cfc_strdup/strndup, and cfc_mutex unwind paths with zero leaks.
+ * @param udata Optional context label pointer (unused when NULL).
+ * @return GREATEST_ERR_SUCCESS or GREATEST_ERR_OUT_OF_MEMORY.
+ */
+static NO_DISCARD greatest_err_t
+sweep_foundation_greatest_oom_target(void *udata) {
+  cfc_allocator_t alloc;
+  cfc_arena_t *arena = NULL;
+  cfc_arena_savepoint_t sp;
+  cfc_mutex_t *mtx = NULL;
+  void *blk = NULL;
+  void *arr = NULL;
+  char *dup1 = NULL;
+  char *dup2 = NULL;
+  const char *seed = udata != NULL ? (const char *)udata : "greatest-oom";
+  cfc_error_e rc = CFC_OK;
+  cfc_error_e cr = CFC_OK;
+
+  rc = cfc_greatest_oom_allocator_init(&alloc);
+  if (rc != CFC_OK) {
+    return cfc_greatest_oom_rc(rc);
+  }
+
+  rc = cfc_alloc_calloc(&alloc, 4u, sizeof(int), &arr);
+  if (rc != CFC_OK) {
+    return cfc_greatest_oom_rc(rc);
+  }
+  rc = cfc_alloc_realloc(&alloc, arr, 8u * sizeof(int), &arr);
+  if (rc != CFC_OK) {
+    cr = cfc_alloc_free(&alloc, &arr);
+    return cfc_greatest_oom_rc(cr != CFC_OK ? cr : rc);
+  }
+
+  rc = cfc_strdup(&alloc, seed, &dup1);
+  if (rc != CFC_OK) {
+    cr = cfc_alloc_free(&alloc, &arr);
+    return cfc_greatest_oom_rc(cr != CFC_OK ? cr : rc);
+  }
+  rc = cfc_strndup(&alloc, dup1, 8u, &dup2);
+  if (rc != CFC_OK) {
+    cr = cfc_alloc_free(&alloc, (void **)&dup1);
+    rc = cr != CFC_OK ? cr : rc;
+    cr = cfc_alloc_free(&alloc, &arr);
+    return cfc_greatest_oom_rc(cr != CFC_OK ? cr : rc);
+  }
+
+  rc = cfc_arena_create(&alloc, 64u, &arena);
+  if (rc != CFC_OK) {
+    cr = cfc_alloc_free(&alloc, (void **)&dup2);
+    rc = cr != CFC_OK ? cr : rc;
+    cr = cfc_alloc_free(&alloc, (void **)&dup1);
+    rc = cr != CFC_OK ? cr : rc;
+    cr = cfc_alloc_free(&alloc, &arr);
+    return cfc_greatest_oom_rc(cr != CFC_OK ? cr : rc);
+  }
+
+  rc = cfc_arena_save(arena, &sp);
+  if (rc == CFC_OK) {
+    rc = cfc_arena_alloc(arena, 48u, 8u, &blk);
+  }
+  if (rc == CFC_OK) {
+    rc = cfc_arena_alloc(arena, 96u, 8u, &blk);
+  }
+  if (rc == CFC_OK) {
+    rc = cfc_arena_restore(arena, sp);
+  }
+  if (rc == CFC_OK) {
+    rc = cfc_mutex_create(CFC_SYNC_MULTI_THREADED, &alloc, &mtx);
+  }
+  if (rc == CFC_OK) {
+    rc = cfc_mutex_lock(mtx);
+    if (rc == CFC_OK) {
+      rc = cfc_mutex_unlock(mtx);
+    }
+  }
+
+  cr = cfc_mutex_destroy(&mtx);
+  rc = rc != CFC_OK ? rc : cr;
+  cr = cfc_arena_destroy(&arena);
+  rc = rc != CFC_OK ? rc : cr;
+  cr = cfc_alloc_free(&alloc, (void **)&dup2);
+  rc = rc != CFC_OK ? rc : cr;
+  cr = cfc_alloc_free(&alloc, (void **)&dup1);
+  rc = rc != CFC_OK ? rc : cr;
+  cr = cfc_alloc_free(&alloc, &arr);
+  rc = rc != CFC_OK ? rc : cr;
+  return cfc_greatest_oom_rc(rc);
+}
+
+/**
+ * @brief Exercises greatest.h OOM budgets, max-single ceilings, periodic
+ * faults, zero/max allocation assertions, LIFO DEFER cleanup, and single-shot
+ * sweeps.
+ */
+TEST test_greatest_oom_budgets_and_defer(void) {
+  static char label[] = "foundation-single-shot";
+  void *p1 = NULL;
+  void *p2 = NULL;
+  const char *ver = NULL;
+  cfc_error_e rc = CFC_OK;
+
+  /* 1. Single-shot OOM sweep complement to SUITE's sticky RUN_OOM_TEST */
+  ASSERT_OOM_SWEEP(sweep_foundation_greatest_oom_target, label, 0);
+
+  /* 2. Install tracked default allocator with LIFO DEFER restoration */
+  OOM_RESET();
+  TRY(cfc_greatest_oom_install_default());
+  DEFER(cfc_greatest_oom_uninstall_defer_cb, NULL);
+
+  ASSERT_ZERO_ALLOCS(rc = cfc_error_string(CFC_OK, &ver));
+  ASSERT_ENUM_EQ(CFC_OK, rc, cfc_greatest_error_str);
+  ASSERT_NOT_NULL(ver);
+
+  /* 3. Max single-allocation ceiling */
+  OOM_SET_MAX_SINGLE(64u);
+  rc = cfc_malloc(128u, &p1);
+  EXPECT_ENUM_EQ(CFC_ERR_NOMEM, rc, cfc_greatest_error_str);
+  ASSERT_NULL(p1);
+  ASSERT_MAX_ALLOCS(2UL, rc = cfc_malloc(32u, &p1));
+  ASSERT_ENUM_EQ(CFC_OK, rc, cfc_greatest_error_str);
+  ASSERT_ENUM_EQ(CFC_OK, cfc_free(&p1), cfc_greatest_error_str);
+  OOM_SET_MAX_SINGLE(0u);
+  ASSERT_NO_LEAKS();
+
+  /* 4. Live heap byte budget ceiling & peak-bytes assertion */
+  OOM_RESET();
+  OOM_SET_BUDGET(96u);
+  ASSERT_MAX_PEAK_BYTES(96u, {
+    rc = cfc_malloc(64u, &p1);
+    ASSERT_ENUM_EQ(CFC_OK, rc, cfc_greatest_error_str);
+    rc = cfc_malloc(64u, &p2);
+    EXPECT_ENUM_EQ(CFC_ERR_NOMEM, rc, cfc_greatest_error_str);
+    ASSERT_NULL(p2);
+    rc = cfc_free(&p1);
+    ASSERT_ENUM_EQ(CFC_OK, rc, cfc_greatest_error_str);
+  });
+  ASSERT_NO_LEAKS();
+
+  /* 5. Periodic OOM fault cadence (every 2nd allocation fails) */
+  OOM_RESET();
+  OOM_FAIL_EVERY(2UL);
+  rc = cfc_malloc(24u, &p1);
+  ASSERT_ENUM_EQ(CFC_OK, rc, cfc_greatest_error_str);
+  rc = cfc_malloc(24u, &p2);
+  EXPECT_ENUM_EQ(CFC_ERR_NOMEM, rc, cfc_greatest_error_str);
+  ASSERT_ENUM_EQ(CFC_OK, cfc_free(&p1), cfc_greatest_error_str);
+  OOM_FAIL_EVERY(0UL);
+  ASSERT_NO_LEAKS();
+  PASS();
+}
+
 /** @brief Foundation test suite definition. */
 SUITE(foundation_suite) {
+  static const test_err_table_row_t err_rows[4] = {
+      {"ok", CFC_OK, "Success"},
+      {"nomem", CFC_ERR_NOMEM, "memory"},
+      {"inval", CFC_ERR_INVAL, "Invalid"},
+      {"overflow", CFC_ERR_OVERFLOW, "overflow"}};
+
   RUN_TEST(test_error_strings_and_version);
   RUN_TEST(test_upstream_error_translators);
   RUN_TEST(test_memory_allocator_and_oom);
   RUN_TEST(test_arena_lifecycle_and_branches);
   RUN_TEST(test_safe_strings);
   RUN_TEST(test_sync_and_dispatcher);
+  RUN_OOM_TEST(sweep_foundation_greatest_oom_target, NULL, 1);
+  RUN_TEST(test_greatest_oom_budgets_and_defer);
+  RUN_TABLE(err_rows, 4u, name, test_error_string_table_row);
 }
-
-/* Add greatest test runner definitions */
-GREATEST_MAIN_DEFS();
 
 /**
  * @brief Standalone test runner entry point.

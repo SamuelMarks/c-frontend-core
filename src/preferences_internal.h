@@ -1,7 +1,7 @@
 /**
  * @file preferences_internal.h
- * @brief Internal shared structures and helpers between `preferences.c` and
- * `preferences_crypto.c`.
+ * @brief Internal shared structures and helpers across `preferences.c`,
+ * `preferences_backends.c`, and `preferences_crypto.c`.
  */
 
 #ifndef CFC_PREFERENCES_INTERNAL_H
@@ -160,6 +160,29 @@ CFC_NO_DISCARD cfc_error_e cfc_pref_scrub_free_str_destroy(
     const cfc_allocator_t *alloc, char **str_ptr, cfc_error_e prev_err);
 
 /**
+ * @brief Releases owned payload buffers inside `entry` (scrubbing secret
+ * ciphertexts first) while preserving `prev_err`.
+ * @param alloc Optional custom allocator.
+ * @param entry Non-NULL entry whose value fields are cleared.
+ * @param prev_err Previously accumulated error.
+ * @return Earliest error encountered, or `CFC_OK`.
+ */
+CFC_NO_DISCARD cfc_error_e
+cfc_pref_clear_entry_val_destroy(const cfc_allocator_t *alloc,
+                                 cfc_pref_entry_t *entry, cfc_error_e prev_err);
+
+/**
+ * @brief Finds or appends an entry slot for `key` in `prefs->entries`.
+ * @param prefs Non-NULL preferences handle.
+ * @param key Non-NULL, non-empty preference key.
+ * @param out_slot Non-NULL output receiving mutable `cfc_pref_entry_t *`.
+ * @return `CFC_OK` or `CFC_ERR_NOMEM`.
+ */
+CFC_NO_DISCARD cfc_error_e cfc_pref_ensure_slot(cfc_preferences_t *prefs,
+                                                const char *key,
+                                                cfc_pref_entry_t **out_slot);
+
+/**
  * @brief Inserts or updates a string/secret entry (`CFC_PREF_VAL_STRING` or
  * `CFC_PREF_VAL_SECRET`), notifies observers, and auto-flushes if configured.
  * @param prefs Non-NULL preferences handle.
@@ -193,6 +216,57 @@ cfc_pref_find_entry_destroy(const cfc_preferences_t *prefs, const char *key,
  */
 CFC_NO_DISCARD cfc_error_e cfc_pref_apply_owner_only_perms(
     const cfc_allocator_t *alloc, const char *utf8_path);
+
+/**
+ * @brief Hydrates `prefs` from `prefs->file_path` if the JSON file already
+ * exists on disk.
+ * @param prefs Non-NULL preferences handle.
+ * @return `CFC_OK`, `CFC_ERR_IO`, `CFC_ERR_PARSE`, or `CFC_ERR_NOMEM`.
+ */
+CFC_NO_DISCARD cfc_error_e cfc_pref_load_cfs_json(cfc_preferences_t *prefs);
+
+/**
+ * @brief Atomically writes serialized JSON to `<file_path>.tmp`, applies `0600`
+ * owner-only permissions via `cfs_permissions`, and renames onto `<file_path>`
+ * via `cfs_rename`.
+ * @param prefs Non-NULL preferences handle.
+ * @return `CFC_OK`, `CFC_ERR_NOMEM`, or `CFC_ERR_IO`.
+ */
+CFC_NO_DISCARD cfc_error_e
+cfc_pref_flush_cfs_json(const cfc_preferences_t *prefs);
+
+#ifndef CFC_NO_ROOM
+/**
+ * @brief Bootstraps `_cfc_preferences` and hydrates persisted rows from
+ * `prefs->room_db`.
+ * @param prefs Non-NULL preferences handle.
+ * @return `CFC_OK`, `CFC_ERR_DB`, `CFC_ERR_PARSE`, or `CFC_ERR_NOMEM`.
+ */
+CFC_NO_DISCARD cfc_error_e cfc_pref_load_room_sqlite(cfc_preferences_t *prefs);
+
+/**
+ * @brief Flushes all entries into `_cfc_preferences` inside an atomic Room
+ * transaction.
+ * @param prefs Non-NULL preferences handle.
+ * @return `CFC_OK` or `CFC_ERR_DB`.
+ */
+CFC_NO_DISCARD cfc_error_e
+cfc_pref_flush_room_sqlite(const cfc_preferences_t *prefs);
+#endif
+
+/**
+ * @brief Hydrates `prefs` from `CFC_PREFS_BACKEND_WASM_STORAGE`.
+ * @param prefs Non-NULL preferences handle.
+ * @return `CFC_OK`, `CFC_ERR_IO`, `CFC_ERR_PARSE`, or `CFC_ERR_NOMEM`.
+ */
+CFC_NO_DISCARD cfc_error_e cfc_pref_load_wasm(cfc_preferences_t *prefs);
+
+/**
+ * @brief Flushes `prefs` to `CFC_PREFS_BACKEND_WASM_STORAGE`.
+ * @param prefs Non-NULL preferences handle.
+ * @return `CFC_OK`, `CFC_ERR_NOMEM`, or `CFC_ERR_IO`.
+ */
+CFC_NO_DISCARD cfc_error_e cfc_pref_flush_wasm(const cfc_preferences_t *prefs);
 
 #ifdef __cplusplus
 }

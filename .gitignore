@@ -1,5 +1,6 @@
 # Build artifacts
 build/
+build_*
 build_*/
 build*/
 build_clang

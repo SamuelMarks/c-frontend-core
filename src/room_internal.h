@@ -340,6 +340,36 @@ CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e
 cfc_room_quote_ident(const char *ident, char *out_buf, size_t buf_cap);
 
 /**
+ * @brief Concatenates two NUL-terminated strings `a` and `b` into `dst` with
+ * Safe CRT bounds checking while preserving `prev_err`.
+ * @param a Non-NULL first string.
+ * @param b Non-NULL second string.
+ * @param dst Non-NULL destination buffer.
+ * @param dst_cap Capacity of `dst` in bytes.
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return `prev_err` on success, or earliest error (`CFC_ERR_OVERFLOW` /
+ * `CFC_ERR_INVAL`).
+ */
+CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e
+cfc_room_concat2_destroy(const char *a, const char *b, char *dst,
+                         size_t dst_cap, cfc_error_e prev_err);
+
+/**
+ * @brief Formats `prefix` followed by decimal `uint64_t` `val` into `dst` with
+ * Safe CRT bounds checking while preserving `prev_err`.
+ * @param prefix Non-NULL NUL-terminated prefix string.
+ * @param val Unsigned 64-bit integer value to append in base 10.
+ * @param dst Non-NULL destination buffer.
+ * @param dst_cap Capacity of `dst` in bytes.
+ * @param prev_err Previously accumulated error (`CFC_OK` if none yet).
+ * @return `prev_err` on success, or earliest error (`CFC_ERR_OVERFLOW` /
+ * `CFC_ERR_INVAL`).
+ */
+CFC_ROOM_INTERNAL_API CFC_NO_DISCARD cfc_error_e
+cfc_room_fmt_u64_prefix_destroy(const char *prefix, uint64_t val, char *dst,
+                                size_t dst_cap, cfc_error_e prev_err);
+
+/**
  * @brief Releases all table slots, signals, observers, and tx bitsets in
  * db->invalidation.
  * @param db Non-NULL Room database handle.

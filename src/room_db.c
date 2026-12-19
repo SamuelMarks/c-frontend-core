@@ -86,21 +86,31 @@ CFC_NO_DISCARD cfc_error_e cfc_room_cfs_acc_destroy(int cfs_err,
   return cfc_room_err_acc_destroy(cfc_room_cfs_err_ex(cfs_err, &tmp), prev_err);
 }
 
-/**
- * @brief Formats a decimal uint64_t integer at the end of dst (no sprintf).
- * @param prefix Non-NULL NUL-terminated prefix string.
- * @param val Unsigned integer value to append in base 10.
- * @param dst Destination buffer (must have capacity >= strlen(prefix) + 21).
- * @return Length in bytes of the formatted string in dst.
- */
-static size_t cfc_room_calc_u64_prefix(const char *prefix, uint64_t val,
-                                       char *dst) {
-  char rev[24];
-  size_t rlen;
-  size_t plen;
+CFC_NO_DISCARD cfc_error_e cfc_room_concat2_destroy(const char *a,
+                                                    const char *b, char *dst,
+                                                    size_t dst_cap,
+                                                    cfc_error_e prev_err) {
+  cfc_error_e rc;
 
-  plen = strlen(prefix);
-  memcpy(dst, prefix, plen);
+  rc = cfc_strcpy_s(dst, dst_cap, a);
+  if (rc != CFC_OK) {
+    return cfc_room_err_acc_destroy(rc, prev_err);
+  }
+  rc = cfc_strcat_s(dst, dst_cap, b);
+  if (rc != CFC_OK) {
+    return cfc_room_err_acc_destroy(rc, prev_err);
+  }
+  return prev_err;
+}
+
+CFC_NO_DISCARD cfc_error_e
+cfc_room_fmt_u64_prefix_destroy(const char *prefix, uint64_t val, char *dst,
+                                size_t dst_cap, cfc_error_e prev_err) {
+  char rev[24];
+  char digits[24];
+  size_t rlen;
+  size_t dpos;
+
   rlen = 0u;
   do {
     rev[rlen] = (char)('0' + (int)(val % (uint64_t)10u));
@@ -108,31 +118,15 @@ static size_t cfc_room_calc_u64_prefix(const char *prefix, uint64_t val,
     rlen += 1u;
   } while (val > (uint64_t)0u);
 
+  dpos = 0u;
   while (rlen > 0u) {
     rlen -= 1u;
-    dst[plen] = rev[rlen];
-    plen += 1u;
+    digits[dpos] = rev[rlen];
+    dpos += 1u;
   }
-  dst[plen] = '\0';
-  return plen;
-}
+  digits[dpos] = '\0';
 
-/**
- * @brief Concatenates two NUL-terminated strings into dst (caller guarantees
- * capacity >= strlen(a) + strlen(b) + 1).
- * @param a First string.
- * @param b Second string.
- * @param dst Destination buffer.
- * @return Combined length in bytes written to dst.
- */
-static size_t cfc_room_calc_concat2(const char *a, const char *b, char *dst) {
-  size_t la;
-  size_t lb;
-  la = strlen(a);
-  lb = strlen(b);
-  memcpy(dst, a, la);
-  memcpy(dst + la, b, lb + 1u);
-  return la + lb;
+  return cfc_room_concat2_destroy(prefix, digits, dst, dst_cap, prev_err);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_quote_ident(const char *ident,
@@ -254,9 +248,12 @@ cfc_room_cfs_destroy_utf8_destroy(cfs_path *out_path, cfc_error_e prev_err) {
  * @brief Extracts a leading or embedded unsigned integer version from a
  * migration version label (e.g. "002", "v2", "2_add_posts" -> 2).
  * @param ver_str NUL-terminated migration version string.
- * @return Parsed integer version, or 0 if no ASCII digits appear.
+ * @param out_ver Non-NULL output receiving parsed integer version (0 if none).
+ * @param prev_err Previously accumulated error.
+ * @return `prev_err` unchanged.
  */
-static uint32_t cfc_room_calc_migration_version_num(const char *ver_str) {
+static CFC_NO_DISCARD cfc_error_e cfc_room_migration_version_num_destroy(
+    const char *ver_str, uint32_t *out_ver, cfc_error_e prev_err) {
   uint32_t acc;
   size_t i;
   int found;
@@ -271,7 +268,8 @@ static uint32_t cfc_room_calc_migration_version_num(const char *ver_str) {
       break;
     }
   }
-  return acc;
+  *out_ver = acc;
+  return prev_err;
 }
 
 /**
@@ -335,6 +333,7 @@ cleanup:
 static CFC_NO_DISCARD cfc_error_e
 cfc_room_write_master_version(c_orm_db_t *orm_db, uint32_t schema_version) {
   c_orm_error_t orm_rc;
+  cfc_error_e rc;
   cfc_error_e tmp;
   char prefix_num[96];
   char sql[128];
@@ -344,15 +343,15 @@ cfc_room_write_master_version(c_orm_db_t *orm_db, uint32_t schema_version) {
   if (orm_rc != C_ORM_OK) {
     return cfc_room_orm_err_ex(orm_rc, &tmp);
   }
-  cfc_room_calc_u64_prefix(
+  rc = cfc_room_fmt_u64_prefix_destroy(
       "INSERT INTO _cfc_room_master (id, schema_version) VALUES (1, ",
-      (uint64_t)schema_version, prefix_num);
-  cfc_room_calc_concat2(prefix_num, ")", sql);
+      (uint64_t)schema_version, prefix_num, sizeof(prefix_num), CFC_OK);
+  rc = cfc_room_concat2_destroy(prefix_num, ")", sql, sizeof(sql), rc);
   orm_rc = c_orm_execute_raw(orm_db, sql);
   if (orm_rc != C_ORM_OK) {
-    return cfc_room_orm_err_ex(orm_rc, &tmp);
+    return cfc_room_orm_acc_destroy(orm_rc, rc);
   }
-  return CFC_OK;
+  return rc;
 }
 
 /**
@@ -386,9 +385,9 @@ cfc_room_destructive_reset(cfc_room_db_t *db, const cfc_room_config_t *config,
     if (rc != CFC_OK) {
       goto cleanup;
     }
-    cfc_room_calc_concat2("DROP TABLE IF EXISTS ", quoted, drop_sql);
-    rc = cfc_room_orm_acc_destroy(c_orm_execute_raw(db->orm_db, drop_sql),
-                                  CFC_OK);
+    rc = cfc_room_concat2_destroy("DROP TABLE IF EXISTS ", quoted, drop_sql,
+                                  sizeof(drop_sql), rc);
+    rc = cfc_room_orm_acc_destroy(c_orm_execute_raw(db->orm_db, drop_sql), rc);
     if (rc != CFC_OK) {
       goto cleanup;
     }
@@ -569,7 +568,9 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_configure_and_migrate(
         db_version > 0u && db_version < config->schema_version) {
       max_mig_ver = 0u;
       for (i = 0u; i < mig_count; ++i) {
-        parsed_ver = cfc_room_calc_migration_version_num(migs[i].version);
+        parsed_ver = 0u;
+        rc = cfc_room_migration_version_num_destroy(migs[i].version,
+                                                    &parsed_ver, rc);
         if (parsed_ver > max_mig_ver) {
           max_mig_ver = parsed_ver;
         }
@@ -895,14 +896,16 @@ CFC_NO_DISCARD cfc_error_e cfc_room_db_execute(cfc_room_db_t *db,
  */
 static CFC_NO_DISCARD cfc_error_e cfc_room_orm_begin_depth(c_orm_db_t *orm_db,
                                                            size_t tx_depth) {
+  cfc_error_e rc;
   cfc_error_e tmp;
   char sp_name[64];
 
   if (tx_depth == 0u) {
     return cfc_room_orm_err_ex(c_orm_transaction_begin(orm_db), &tmp);
   }
-  cfc_room_calc_u64_prefix("cfc_sp_", (uint64_t)tx_depth, sp_name);
-  return cfc_room_orm_err_ex(c_orm_savepoint_create(orm_db, sp_name), &tmp);
+  rc = cfc_room_fmt_u64_prefix_destroy("cfc_sp_", (uint64_t)tx_depth, sp_name,
+                                       sizeof(sp_name), CFC_OK);
+  return cfc_room_orm_acc_destroy(c_orm_savepoint_create(orm_db, sp_name), rc);
 }
 
 /**
@@ -914,14 +917,16 @@ static CFC_NO_DISCARD cfc_error_e cfc_room_orm_begin_depth(c_orm_db_t *orm_db,
  */
 static CFC_NO_DISCARD cfc_error_e cfc_room_orm_commit_depth(c_orm_db_t *orm_db,
                                                             size_t prev_depth) {
+  cfc_error_e rc;
   cfc_error_e tmp;
   char sp_name[64];
 
   if (prev_depth == 1u) {
     return cfc_room_orm_err_ex(c_orm_transaction_commit(orm_db), &tmp);
   }
-  cfc_room_calc_u64_prefix("cfc_sp_", (uint64_t)(prev_depth - 1u), sp_name);
-  return cfc_room_orm_err_ex(c_orm_savepoint_release(orm_db, sp_name), &tmp);
+  rc = cfc_room_fmt_u64_prefix_destroy("cfc_sp_", (uint64_t)(prev_depth - 1u),
+                                       sp_name, sizeof(sp_name), CFC_OK);
+  return cfc_room_orm_acc_destroy(c_orm_savepoint_release(orm_db, sp_name), rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_db_begin_transaction(cfc_room_db_t *db) {
@@ -1001,18 +1006,20 @@ cleanup:
 static CFC_NO_DISCARD cfc_error_e
 cfc_room_orm_rollback_depth(c_orm_db_t *orm_db, size_t prev_depth) {
   c_orm_error_t orm_rc;
+  cfc_error_e rc;
   cfc_error_e tmp;
   char sp_name[64];
 
   if (prev_depth == 1u) {
     return cfc_room_orm_err_ex(c_orm_transaction_rollback(orm_db), &tmp);
   }
-  cfc_room_calc_u64_prefix("cfc_sp_", (uint64_t)(prev_depth - 1u), sp_name);
+  rc = cfc_room_fmt_u64_prefix_destroy("cfc_sp_", (uint64_t)(prev_depth - 1u),
+                                       sp_name, sizeof(sp_name), CFC_OK);
   orm_rc = c_orm_savepoint_rollback(orm_db, sp_name);
   if (orm_rc != C_ORM_OK) {
-    return cfc_room_orm_err_ex(orm_rc, &tmp);
+    return cfc_room_orm_acc_destroy(orm_rc, rc);
   }
-  return cfc_room_orm_err_ex(c_orm_savepoint_release(orm_db, sp_name), &tmp);
+  return cfc_room_orm_acc_destroy(c_orm_savepoint_release(orm_db, sp_name), rc);
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_room_db_rollback_transaction(cfc_room_db_t *db) {
@@ -1446,11 +1453,13 @@ CFC_NO_DISCARD cfc_error_e cfc_room_db_import_file(cfc_room_db_t *db,
       goto cleanup;
     }
     if (strcmp(existing_items[i].type, "view") == 0) {
-      cfc_room_calc_concat2("DROP VIEW IF EXISTS ", quoted, stmt_sql);
+      rc = cfc_room_concat2_destroy("DROP VIEW IF EXISTS ", quoted, stmt_sql,
+                                    sizeof(stmt_sql), rc);
     } else {
-      cfc_room_calc_concat2("DROP TABLE IF EXISTS ", quoted, stmt_sql);
+      rc = cfc_room_concat2_destroy("DROP TABLE IF EXISTS ", quoted, stmt_sql,
+                                    sizeof(stmt_sql), rc);
     }
-    rc = cfc_room_exec_raw_acc_destroy(db->orm_db, stmt_sql, CFC_OK);
+    rc = cfc_room_exec_raw_acc_destroy(db->orm_db, stmt_sql, rc);
     if (rc != CFC_OK) {
       goto cleanup;
     }
@@ -1462,16 +1471,19 @@ CFC_NO_DISCARD cfc_error_e cfc_room_db_import_file(cfc_room_db_t *db,
       goto cleanup;
     }
     if (strcmp(src_items[i].type, "table") == 0) {
-      char prefix_part[320];
+      char insert_sql[640];
       rc = cfc_room_quote_ident(src_items[i].name, quoted, sizeof(quoted));
       if (rc != CFC_OK) {
         goto cleanup;
       }
-      cfc_room_calc_concat2("INSERT INTO main.", quoted, prefix_part);
-      cfc_room_calc_concat2(prefix_part, " SELECT * FROM _cfc_import_src.",
-                            stmt_sql);
-      cfc_room_calc_concat2(stmt_sql, quoted, prefix_part);
-      rc = cfc_room_exec_raw_acc_destroy(db->orm_db, prefix_part, CFC_OK);
+      rc = cfc_room_concat2_destroy("INSERT INTO main.", quoted, insert_sql,
+                                    sizeof(insert_sql), rc);
+      rc = cfc_room_concat2_destroy(insert_sql,
+                                    " SELECT * FROM _cfc_import_src.", stmt_sql,
+                                    sizeof(stmt_sql), rc);
+      rc = cfc_room_concat2_destroy(stmt_sql, quoted, insert_sql,
+                                    sizeof(insert_sql), rc);
+      rc = cfc_room_exec_raw_acc_destroy(db->orm_db, insert_sql, rc);
       if (rc != CFC_OK) {
         goto cleanup;
       }

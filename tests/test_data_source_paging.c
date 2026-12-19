@@ -6,6 +6,7 @@
  */
 
 /* clang-format off */
+#define GREATEST_IMPLEMENTATION
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,7 @@
 #include "../src/room_internal.h"
 #endif
 #include "greatest.h"
+#include "test_oom_common.h"
 /* clang-format on */
 
 /* ========================================================================== */
@@ -1515,6 +1517,78 @@ TEST test_data_source_reentrant_sort_and_filter_rollback(void) {
   PASS();
 }
 
+#if !defined(CFC_NO_ROOM) && defined(CFC_TESTING)
+/**
+ * @brief Tracked greatest.h OOM sweep target over isolated Room DB, DAO, and
+ * cfc_room_paging_t sorting, filtering, and page reloads with zero leaks.
+ */
+static NO_DISCARD greatest_err_t
+sweep_data_source_paging_greatest_oom_target(void *udata) {
+  cfc_allocator_t alloc;
+  cfc_signal_graph_t *g = NULL;
+  cfc_room_config_t cfg;
+  cfc_room_db_t *db = NULL;
+  cfc_room_dao_t *dao = NULL;
+  cfc_error_e rc = CFC_OK;
+  cfc_error_e cr = CFC_OK;
+
+  if (udata != NULL) {
+    return GREATEST_ERR_NULL_ARG;
+  }
+  rc = cfc_greatest_oom_allocator_init(&alloc);
+  if (rc != CFC_OK) {
+    return cfc_greatest_oom_rc(rc);
+  }
+  rc = cfc_signal_graph_create(&alloc, CFC_SYNC_MULTI_THREADED, &g);
+  if (rc != CFC_OK) {
+    return cfc_greatest_oom_rc(rc);
+  }
+
+  memset(&cfg, 0, sizeof(cfg));
+  cfg.db_path = ":memory:";
+  cfg.sync_mode = CFC_SYNC_MULTI_THREADED;
+  cfg.signal_graph = g;
+  cfg.allocator = &alloc;
+
+  rc = cfc_room_db_open(&cfg, &db);
+  if (rc == CFC_OK) {
+    rc = cfc_room_db_execute(db, k_products_ddl);
+  }
+  if (rc == CFC_OK) {
+    rc = cfc_room_dao_create(db, &g_prod_meta, &dao);
+  }
+  if (rc == CFC_OK) {
+    rc = seed_products(dao);
+  }
+  if (rc == CFC_OK) {
+    rc = run_paging_workload(dao);
+  }
+
+  cr = cfc_room_dao_destroy(&dao);
+  rc = rc != CFC_OK ? rc : cr;
+  cr = cfc_room_db_close(&db);
+  rc = rc != CFC_OK ? rc : cr;
+  cr = cfc_signal_graph_destroy(&g);
+  rc = rc != CFC_OK ? rc : cr;
+  return cfc_greatest_oom_rc(rc);
+}
+
+/** @brief Exhaustive tracked OOM sweeps over DataSource & Room Paging. */
+TEST test_room_paging_greatest_oom_sweeps(void) {
+  OOM_RESET();
+  TRY(cfc_greatest_oom_install_default());
+  DEFER(cfc_greatest_oom_uninstall_defer_cb, NULL);
+#ifdef C_ORM_TEST_ALLOCATOR
+  TRY(cfc_greatest_orm_oom_install());
+  DEFER(cfc_greatest_orm_oom_uninstall_defer_cb, NULL);
+#endif
+  ASSERT_OOM_SWEEP(sweep_data_source_paging_greatest_oom_target, NULL, 1);
+  ASSERT_OOM_SWEEP(sweep_data_source_paging_greatest_oom_target, NULL, 0);
+  ASSERT_NO_LEAKS();
+  PASS();
+}
+#endif
+
 SUITE(data_source_paging_suite) {
   RUN_TEST(test_abstract_data_source_lifecycle_signals_and_errors);
   RUN_TEST(test_data_source_reentrant_sort_and_filter_rollback);
@@ -1522,13 +1596,12 @@ SUITE(data_source_paging_suite) {
   RUN_TEST(test_room_paging_sorting_filtering_sqli_and_invalidation);
 #ifdef CFC_TESTING
   RUN_TEST(test_room_paging_oom_and_driver_fault_sweeps);
+  RUN_TEST(test_room_paging_greatest_oom_sweeps);
 #endif
 #endif
 }
 
 #endif /* !CFC_NO_SIGNALS */
-
-GREATEST_MAIN_DEFS();
 
 int main(int argc, char **argv) {
   GREATEST_MAIN_BEGIN();

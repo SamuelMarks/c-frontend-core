@@ -29,12 +29,12 @@ if(CFC_ENABLE_ROOM AND TARGET c-orm)
     set(_cfc_has_room TRUE)
 endif()
 
-cfc_target_subsystem(CFC_ENABLE_SIGNALS     CFC_NO_SIGNALS     signals.c state_registry.c)
+cfc_target_subsystem(CFC_ENABLE_SIGNALS     CFC_NO_SIGNALS     signals_graph.c signals.c state_registry.c)
 cfc_target_subsystem(CFC_ENABLE_ROUTER      CFC_NO_ROUTER      router_match.c router_stack.c router_wasm.c predictive_back.c)
-cfc_target_subsystem(_cfc_has_room          CFC_NO_ROOM        room_db.c room_invalidation.c room_dao.c room_sync_json.c room_sync.c room_sync_realtime.c)
+cfc_target_subsystem(_cfc_has_room          CFC_NO_ROOM        room_db.c room_invalidation.c room_dao.c room_sync_json.c room_sync_outbox.c room_sync_http.c room_sync.c room_sync_realtime.c)
 cfc_target_subsystem(CFC_ENABLE_DATA_SOURCE CFC_NO_DATA_SOURCE data_source.c $<$<BOOL:${_cfc_has_room}>:room_paging.c>)
 cfc_target_subsystem(CFC_ENABLE_FORMS       CFC_NO_FORMS       form_validators.c form_control.c form_group.c form_wizard.c)
-cfc_target_subsystem(CFC_ENABLE_PREFERENCES CFC_NO_PREFERENCES preferences.c preferences_crypto.c)
+cfc_target_subsystem(CFC_ENABLE_PREFERENCES CFC_NO_PREFERENCES preferences.c preferences_backends.c preferences_crypto.c)
 cfc_target_subsystem(CFC_ENABLE_I18N        CFC_NO_I18N        i18n.c i18n_format.c)
 
 target_include_directories(c-frontend-core PUBLIC

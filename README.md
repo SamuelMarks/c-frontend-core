@@ -587,7 +587,9 @@ c-frontend-core/
 │   ├── arena.c                     # Aligned bump blocks, savepoints & slice-header realloc adapter
 │   ├── string_safe.c               # MSVC Safe CRT / C89 bounded string implementations
 │   ├── sync.c                      # AbstractHttpMutex wrapper, UI dispatcher & mutex fault injection
-│   ├── signals.c                   # Topological DFS reactive signal graph, computed, effects & batching
+│   ├── signals_internal.h          # Shared reactive DAG node structures & internal engine declarations
+│   ├── signals_graph.c             # Topological DFS DAG propagation, cycle detection, scopes & batching
+│   ├── signals.c                   # Writable signals, typed wrappers, computed nodes & reactive effects
 │   ├── state_registry.c            # Keyed signal registry & global singleton
 │   ├── router_internal.h           # Shared router internal structures
 │   ├── router_match.c              # RFC 3986 percent-decoder, deep-link normalizer & segment matcher
@@ -598,8 +600,11 @@ c-frontend-core/
 │   ├── room_db.c                   # Database open/wrap, migrations, savepoint stack & snapshot I/O
 │   ├── room_invalidation.c         # Dynamic uint64_t bitsets, tx-deferred dirty stack & version signals
 │   ├── room_dao.c                  # c-orm CRUD wrappers, outbox hooks & live observed query signals
+│   ├── room_sync_internal.h        # Shared Room Sync work-item, OAuth2 & outbox internal declarations
 │   ├── room_sync_json.c            # cdd-c codec/reflection/c-orm struct <-> JSON & RFC 7396 Merge Patch
-│   ├── room_sync.c                 # Outbox coalescing, OAuth2 401 refresh, push/pull & conflict policies
+│   ├── room_sync_outbox.c          # SQLite outbox/cursor tables, mutation coalescing & DAO sync hooks
+│   ├── room_sync_http.c            # Sync lifecycle, telemetry signals, HTTP transport & OAuth2 401 refresh
+│   ├── room_sync.c                 # Conflict resolution policies, push/pull engines & entity hydration
 │   ├── room_sync_realtime.c        # Real-time JSON delta handler & c-abstract-http SSE/WS callbacks
 │   ├── data_source.c               # Abstract DataSource sort/filter descriptors & state/data signals
 │   ├── room_paging.c               # Column whitelist validation & c_orm_query_builder live paging
@@ -608,22 +613,39 @@ c-frontend-core/
 │   ├── form_control.c              # FormControl lifecycle, CVA loop guard, debounce tick & async tickets
 │   ├── form_group.c                # FormGroup & FormArray hierarchy, cycle checks & status aggregation
 │   ├── form_wizard.c               # Multi-step wizard page transitions & reactive navigation signals
-│   ├── preferences_internal.h      # Shared preferences & secret datastore internal structures
-│   ├── preferences.c               # Memory, Room SQLite, c-fs atomic JSON & WASM storage backends
+│   ├── preferences_internal.h      # Shared preferences, backend persistence & secret internal structures
+│   ├── preferences_backends.c      # Room SQLite, c-fs atomic 0600 JSON & WASM storage backends
+│   ├── preferences.c               # In-memory KV store, lifecycle, typed accessors & observe_key signals
 │   ├── preferences_crypto.c        # ChaCha20-HMAC-SHA256 secret encryption, 0600 perms & cfc_secure_zero
 │   ├── i18n_internal.h             # Shared I18n catalog & BCP-47 internal structures
 │   ├── i18n.c                      # Locale state, RTL subtag parser, JSON catalog flattening & lookup
 │   └── i18n_format.c               # CLDR plurals, {{key}} interpolation & number/currency/64-bit date math
 └── tests/
-    ├── CMakeLists.txt              # Test executable matrix & Emscripten stack sizing
+    ├── CMakeLists.txt              # Multi-file test executable matrix, greatest::greatest & OOM slot config
+    ├── test_oom_common.h           # Shared greatest.h tracked OOM allocator bridges, enum str & DEFER hooks
+    ├── test_oom_common.c           # Implementation of greatest.h OOM bridges for cfc, cdd-c & c-orm
     ├── test_foundation.c           # Error, allocator, arena, safe strings, sync & OOM/mutex fault tests
+    ├── test_signals_common.h       # Shared diamond-DAG fixtures & failing allocator callbacks
     ├── test_signals.c              # Diamond DAG, dynamic deps, cycles, batching, threads & registry tests
+    ├── test_signals_faults.c       # Signal/registry fault matrix, edge branches & re-entrancy regressions
+    ├── test_router_common.h        # Shared fake view ops, history bridge recorders & route guards
     ├── test_router.c               # URI decoding, patterns, retention modes, guards, WASM & swipe tests
+    ├── test_router_faults.c        # Router/predictive-back OOM, view-ops/mutex faults & rollback tests
+    ├── test_room_core_common.h     # Shared Room entities, table metadata, observers & UI dispatchers
     ├── test_room_core.c            # Migrations, nested savepoints, invalidation, DAOs & live query tests
-    ├── test_room_sync.c            # Outbox coalescing, JSON codecs, OAuth2 401, conflicts & SSE/WS tests
+    ├── test_room_core_faults.c     # Mock ORM driver vtable, mutex faults, OOM sweeps & post-commit tests
+    ├── test_room_sync_common.h     # Shared sync entities, mock clock, codecs, HTTP client & SQLite proxy
+    ├── test_room_sync.c            # JSON codecs, cdd-c reflection, sync lifecycle & outbox coalescing
+    ├── test_room_sync_protocol.c   # HTTP push/pull/304, OAuth2 401 refresh, conflicts & SSE/WS tests
+    ├── test_room_sync_faults.c     # Deterministic OOM sweeps, mock ORM driver & SQLite proxy sweeps
+    ├── test_room_sync_branches.c   # Exhaustive 100% branch verification & tx-rollback regressions
     ├── test_data_source_paging.c   # Sort/filter rollback, SQLi column rejection & live paging reload tests
+    ├── test_forms_common.h         # Shared CVA widget fakes, async validator harness & ORM form metadata
     ├── test_forms.c                # Validators, CVA loop guard, debounce, async tickets & wizard tests
+    ├── test_forms_faults.c         # Deterministic OOM sweeps, fault-callback branches & reset regressions
+    ├── test_preferences_common.h   # Shared JSON allocator hooks & temp-file cleanup helpers
     ├── test_preferences.c          # All 4 backends, observe_key signals, encrypted secrets & MAC tests
+    ├── test_preferences_faults.c   # Mock ORM SQLite driver faults & deterministic OOM sweeps
     └── test_i18n.c                 # Flat/nested catalogs, fallbacks, RTL, plurals & post-2038 date tests
 ```
 

@@ -78,13 +78,18 @@ static CFC_NO_DISCARD cfc_error_e cfc_i18n_map_cfs_io_destroy(cfs_errc cfs_rc) {
 /**
  * @brief Converts an ASCII uppercase character to lowercase.
  * @param ch Input character.
- * @return Lowercased ASCII character.
+ * @param out_ch Non-NULL output receiving lowercased ASCII character.
+ * @param prev_err Previously accumulated error.
+ * @return `prev_err` unchanged.
  */
-static char calc_ascii_lower(char ch) {
+static CFC_NO_DISCARD cfc_error_e
+cfc_i18n_ascii_lower_destroy(char ch, char *out_ch, cfc_error_e prev_err) {
   if (ch >= 'A' && ch <= 'Z') {
-    return (char)(ch + ('a' - 'A'));
+    *out_ch = (char)(ch + ('a' - 'A'));
+  } else {
+    *out_ch = ch;
   }
-  return ch;
+  return prev_err;
 }
 
 /**
@@ -92,36 +97,57 @@ static char calc_ascii_lower(char ch) {
  * @param a First span.
  * @param b Second span.
  * @param len Number of bytes to compare.
- * @return `1` if equal ignoring ASCII case, `0` otherwise.
+ * @param out_eq Non-NULL output receiving `CFC_TRUE` if equal, `CFC_FALSE`
+ * otherwise.
+ * @param prev_err Previously accumulated error.
+ * @return `prev_err` unchanged.
  */
-static int calc_strncase_eq(const char *a, const char *b, size_t len) {
+static CFC_NO_DISCARD cfc_error_e
+cfc_i18n_strncase_eq_destroy(const char *a, const char *b, size_t len,
+                             cfc_bool_e *out_eq, cfc_error_e prev_err) {
   size_t i;
+  char la;
+  char lb;
+  cfc_error_e rc;
+
+  rc = prev_err;
   for (i = 0u; i < len; ++i) {
-    if (calc_ascii_lower(a[i]) != calc_ascii_lower(b[i])) {
-      return 0;
+    la = a[i];
+    lb = b[i];
+    rc = cfc_i18n_ascii_lower_destroy(a[i], &la, rc);
+    rc = cfc_i18n_ascii_lower_destroy(b[i], &lb, rc);
+    if (la != lb) {
+      *out_eq = CFC_FALSE;
+      return rc;
     }
   }
-  return 1;
+  *out_eq = CFC_TRUE;
+  return rc;
 }
 
 /**
  * @brief Computes the byte length of the primary subtag before `'-'` or `'_'`.
  * @param tag Non-NULL locale tag.
- * @return Length of primary subtag in bytes.
+ * @param out_len Non-NULL output receiving length of primary subtag in bytes.
+ * @param prev_err Previously accumulated error.
+ * @return `prev_err` unchanged.
  */
-static size_t calc_primary_subtag_len(const char *tag) {
+static CFC_NO_DISCARD cfc_error_e cfc_i18n_primary_subtag_len_destroy(
+    const char *tag, size_t *out_len, cfc_error_e prev_err) {
   size_t i;
   i = 0u;
   while (tag[i] != '\0' && tag[i] != '-' && tag[i] != '_') {
     i += 1u;
   }
-  return i;
+  *out_len = i;
+  return prev_err;
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_i18n_extract_lang_destroy(const char *locale,
                                                          char out_lang[9]) {
   size_t len;
   size_t i;
+  cfc_error_e rc;
 
   if (locale == NULL || locale[0] == '\0') {
     out_lang[0] = 'e';
@@ -129,18 +155,19 @@ CFC_NO_DISCARD cfc_error_e cfc_i18n_extract_lang_destroy(const char *locale,
     out_lang[2] = '\0';
     return CFC_OK;
   }
-  len = calc_primary_subtag_len(locale);
+  len = 0u;
+  rc = cfc_i18n_primary_subtag_len_destroy(locale, &len, CFC_OK);
   if (len == 0u || len > 8u) {
     out_lang[0] = 'e';
     out_lang[1] = 'n';
     out_lang[2] = '\0';
-    return CFC_OK;
+    return rc;
   }
   for (i = 0u; i < len; ++i) {
-    out_lang[i] = calc_ascii_lower(locale[i]);
+    rc = cfc_i18n_ascii_lower_destroy(locale[i], &out_lang[i], rc);
   }
   out_lang[len] = '\0';
-  return CFC_OK;
+  return rc;
 }
 
 /**
@@ -346,14 +373,19 @@ cfc_i18n_eval_rtl_destroy(const char *locale, cfc_bool_e *out_is_rtl) {
   size_t lang_len;
   size_t i;
   cfc_bool_e lang_rtl;
+  cfc_bool_e is_eq;
   const char *p;
   size_t sub_len;
+  cfc_error_e rc;
 
   lang_rtl = CFC_FALSE;
-  lang_len = calc_primary_subtag_len(locale);
+  lang_len = 0u;
+  rc = cfc_i18n_primary_subtag_len_destroy(locale, &lang_len, CFC_OK);
   if (lang_len == 2u) {
     for (i = 0u; i < 12u; ++i) {
-      if (calc_strncase_eq(locale, rtl_langs[i], 2u) != 0) {
+      is_eq = CFC_FALSE;
+      rc = cfc_i18n_strncase_eq_destroy(locale, rtl_langs[i], 2u, &is_eq, rc);
+      if (is_eq == CFC_TRUE) {
         lang_rtl = CFC_TRUE;
         break;
       }
@@ -363,18 +395,23 @@ cfc_i18n_eval_rtl_destroy(const char *locale, cfc_bool_e *out_is_rtl) {
   p = locale + lang_len;
   while (*p == '-' || *p == '_') {
     p += 1;
-    sub_len = calc_primary_subtag_len(p);
+    sub_len = 0u;
+    rc = cfc_i18n_primary_subtag_len_destroy(p, &sub_len, rc);
     if (sub_len == 4u) {
       for (i = 0u; i < 4u; ++i) {
-        if (calc_strncase_eq(p, rtl_scripts[i], 4u) != 0) {
+        is_eq = CFC_FALSE;
+        rc = cfc_i18n_strncase_eq_destroy(p, rtl_scripts[i], 4u, &is_eq, rc);
+        if (is_eq == CFC_TRUE) {
           *out_is_rtl = CFC_TRUE;
-          return CFC_OK;
+          return rc;
         }
       }
       for (i = 0u; i < 2u; ++i) {
-        if (calc_strncase_eq(p, ltr_scripts[i], 4u) != 0) {
+        is_eq = CFC_FALSE;
+        rc = cfc_i18n_strncase_eq_destroy(p, ltr_scripts[i], 4u, &is_eq, rc);
+        if (is_eq == CFC_TRUE) {
           *out_is_rtl = CFC_FALSE;
-          return CFC_OK;
+          return rc;
         }
       }
     }
@@ -382,7 +419,7 @@ cfc_i18n_eval_rtl_destroy(const char *locale, cfc_bool_e *out_is_rtl) {
   }
 
   *out_is_rtl = lang_rtl;
-  return CFC_OK;
+  return rc;
 }
 
 CFC_NO_DISCARD cfc_error_e cfc_i18n_is_rtl_locale(const char *locale,
@@ -776,14 +813,19 @@ static CFC_NO_DISCARD cfc_error_e cfc_i18n_ensure_catalog(
   size_t new_cap;
   void *raw;
   char *dup_loc;
+  cfc_bool_e is_eq;
   cfc_error_e rc;
 
   loc_len = strlen(locale);
   for (i = 0u; i < i18n->cat_count; ++i) {
-    if (strlen(i18n->catalogs[i].locale) == loc_len &&
-        calc_strncase_eq(i18n->catalogs[i].locale, locale, loc_len) != 0) {
-      *out_cat = &i18n->catalogs[i];
-      return CFC_OK;
+    if (strlen(i18n->catalogs[i].locale) == loc_len) {
+      is_eq = CFC_FALSE;
+      rc = cfc_i18n_strncase_eq_destroy(i18n->catalogs[i].locale, locale,
+                                        loc_len, &is_eq, CFC_OK);
+      if (is_eq == CFC_TRUE) {
+        *out_cat = &i18n->catalogs[i];
+        return rc;
+      }
     }
   }
 
@@ -1131,23 +1173,30 @@ static CFC_NO_DISCARD cfc_error_e cfc_i18n_find_in_span_destroy(
     const char *key, const char **out_found) {
   size_t c;
   size_t e;
+  cfc_bool_e is_eq;
+  cfc_error_e rc;
 
   *out_found = NULL;
+  rc = CFC_OK;
   for (c = 0u; c < i18n->cat_count; ++c) {
     const cfc_i18n_catalog_t *cat;
     cat = &i18n->catalogs[c];
-    if (strlen(cat->locale) == loc_len &&
-        calc_strncase_eq(cat->locale, loc_span, loc_len) != 0) {
-      for (e = 0u; e < cat->count; ++e) {
-        if (strcmp(cat->entries[e].key, key) == 0) {
-          *out_found = cat->entries[e].value;
-          return CFC_OK;
+    if (strlen(cat->locale) == loc_len) {
+      is_eq = CFC_FALSE;
+      rc = cfc_i18n_strncase_eq_destroy(cat->locale, loc_span, loc_len, &is_eq,
+                                        rc);
+      if (is_eq == CFC_TRUE) {
+        for (e = 0u; e < cat->count; ++e) {
+          if (strcmp(cat->entries[e].key, key) == 0) {
+            *out_found = cat->entries[e].value;
+            return rc;
+          }
         }
+        return rc;
       }
-      return CFC_OK;
     }
   }
-  return CFC_OK;
+  return rc;
 }
 
 /**
@@ -1179,7 +1228,8 @@ static CFC_NO_DISCARD cfc_error_e cfc_i18n_resolve_key_destroy(
   }
 
   /* 2. Active locale primary language base subtag (e.g. "fr-CA" -> "fr") */
-  base_len = calc_primary_subtag_len(i18n->locale);
+  base_len = 0u;
+  rc = cfc_i18n_primary_subtag_len_destroy(i18n->locale, &base_len, rc);
   if (base_len > 0u && base_len < loc_len) {
     rc =
         cfc_i18n_err_acc_destroy(cfc_i18n_find_in_span_destroy(
@@ -1202,7 +1252,9 @@ static CFC_NO_DISCARD cfc_error_e cfc_i18n_resolve_key_destroy(
       *out_found = found;
       return rc;
     }
-    fb_base_len = calc_primary_subtag_len(i18n->fallback_locale);
+    fb_base_len = 0u;
+    rc = cfc_i18n_primary_subtag_len_destroy(i18n->fallback_locale,
+                                             &fb_base_len, rc);
     if (fb_base_len > 0u && fb_base_len < fb_len) {
       rc = cfc_i18n_err_acc_destroy(
           cfc_i18n_find_in_span_destroy(i18n, i18n->fallback_locale,

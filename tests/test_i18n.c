@@ -6,6 +6,7 @@
  */
 
 /* clang-format off */
+#define GREATEST_IMPLEMENTATION
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,7 @@
 #include "cfs/cfs.h"
 #include "cfc/cfc.h"
 #include "greatest.h"
+#include "test_oom_common.h"
 /* clang-format on */
 
 #ifdef CFC_TESTING
@@ -1003,7 +1005,28 @@ cleanup:
   return (rc != CFC_OK) ? rc : dr;
 }
 
+/** @brief Tracked greatest.h OOM sweep target over run_i18n_oom_workload. */
+static NO_DISCARD greatest_err_t sweep_i18n_greatest_oom_target(void *udata) {
+  const char *cat_file = udata != NULL ? (const char *)udata : "I18N_OOM.JSN";
+  cfc_error_e rc = CFC_OK;
+  cfc_error_e cr = CFC_OK;
+
+  rc = run_i18n_oom_workload(cat_file);
+  cr = cfc_i18n_reset_default();
+  if (rc == CFC_OK && cr != CFC_OK) {
+    rc = cr;
+  }
+#ifndef CFC_NO_SIGNALS
+  cr = cfc_signal_graph_shutdown_default();
+  if (rc == CFC_OK && cr != CFC_OK) {
+    rc = cr;
+  }
+#endif
+  return cfc_greatest_oom_rc(rc);
+}
+
 TEST test_i18n_oom_sweeps(void) {
+  static char fat_cat[] = "I18N_OOM.JSN";
   const char *oom_cat = "cfc_test_i18n_oom.json";
   int step;
   cfc_error_e rc;
@@ -1027,6 +1050,27 @@ TEST test_i18n_oom_sweeps(void) {
   ASSERT_EQ(CDD_C_SUCCESS, cdd_json_set_allocation_functions(NULL, NULL));
   ASSERT(step > 20 && step < 300);
   ASSERT_EQ(CFC_OK, cleanup_i18n_tmp_destroy(oom_cat));
+
+  /* Leak-verified greatest.h tracked OOM sweep across I18n + cdd-c JSON */
+  ASSERT_ENUM_EQ(CFC_OK,
+                 write_i18n_file(fat_cat, "{\"menu\":{\"file\":\"Fichier\"}}"),
+                 cfc_greatest_error_str);
+  ASSERT_ENUM_EQ(CFC_OK, cfc_i18n_reset_default(), cfc_greatest_error_str);
+#ifndef CFC_NO_SIGNALS
+  ASSERT_ENUM_EQ(CFC_OK, cfc_signal_graph_shutdown_default(),
+                 cfc_greatest_error_str);
+#endif
+  OOM_RESET();
+  TRY(cfc_greatest_oom_install_default());
+  DEFER(cfc_greatest_oom_uninstall_defer_cb, NULL);
+  TRY(cfc_greatest_cdd_oom_install());
+  DEFER(cfc_greatest_cdd_oom_uninstall_defer_cb, NULL);
+  ASSERT_OOM_SWEEP(sweep_i18n_greatest_oom_target, fat_cat, 1);
+  ASSERT_NO_LEAKS();
+  TRY(cfc_greatest_cdd_oom_uninstall());
+  TRY(cfc_greatest_oom_uninstall_default());
+  ASSERT_ENUM_EQ(CFC_OK, cleanup_i18n_tmp_destroy(fat_cat),
+                 cfc_greatest_error_str);
   PASS();
 }
 #endif /* CFC_TESTING */
@@ -1039,8 +1083,6 @@ SUITE(i18n_suite) {
   RUN_TEST(test_i18n_oom_sweeps);
 #endif
 }
-
-GREATEST_MAIN_DEFS();
 
 int main(int argc, char **argv) {
   GREATEST_MAIN_BEGIN();
